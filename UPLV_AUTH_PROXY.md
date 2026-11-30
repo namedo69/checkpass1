@@ -29,6 +29,27 @@ Log in as admin, hard-refresh `/admin/uplv`, and use **Lưu key trên master**.
 Saving does not enable proxy. The full master broker compatibility patch and
 worker rollout below are still staged, not deployed.
 
+### Activation attempt: provider access blocked
+
+The subsequent activation request confirmed **two keys are now provisioned**
+in the private master file. Do not ask for them again or copy them into logs.
+Official POST `get-current` from the master returns HTTP 403 with a non-JSON
+response for both keys. Separate **no-key** GET probes to the official
+`/v3/api-docs/public` and `/api/public/my/ip` endpoints also return HTTP 403,
+`text/plain`, with error 1010. This establishes an API-access blocker from the
+VPS, not evidence that either key is invalid. No `get-new` call, request disguise,
+alternate-origin workaround, provider restriction bypass or proxy activation
+was attempted. Resolve authorized API access with KiotProxy before enabling.
+
+During this attempt a new open job had 143 owned rooms; all 42 workers remained
+`0.6.20-fixed-web10`. No active rooms were revoked and no rollout was triggered.
+The fresh narrow master compatibility candidate preserves the already-live
+admin routing/HTML and passes 24 Linux broker/provider/coordinator tests.
+The complete isolated release still passes 382 tests (two POSIX skips on
+Windows) plus its offline runtime check. These are not live proxy/rotation or
+game-progression proof. The candidate remains staged while provider access is
+blocked and active work must be drained safely for worker adoption.
+
 ## Activation prerequisites
 
 1. Provider confirmed by the user: **https://app.kiotproxy.com/dashboards**.
