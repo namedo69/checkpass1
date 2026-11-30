@@ -268,7 +268,11 @@ class AuthProxyBroker:
         if self.storage_failed:
             raise ProxyUnavailable()
         if isinstance(exc, ProxyNotAllocated):
-            if slot['route'] is None and not slot['permits']:
+            if not slot['permits']:
+                # The provider can expire a previously allocated route while
+                # master is disabled. Its explicit no-current response also
+                # authorizes reallocation; never keep serving the stale route.
+                slot.update(route=None, expires_at=0, rotate_at=0, next_at=0)
                 slot['needs_allocation'] = True
                 slot['reconcile_current'] = False
             wait = 3

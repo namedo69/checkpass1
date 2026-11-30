@@ -161,6 +161,25 @@ class BrokerTests(unittest.TestCase):
         self.provider.fetch.assert_called_once_with(0, False)
         self.assertFalse(self.broker.slots[0]['needs_allocation'])
 
+    def test_expired_saved_route_no_current_can_reallocate_after_provider_gap(self):
+        self.broker.acquire('owner','a')
+        self.broker.release('owner','a')
+        slot=self.broker.slots[0]
+        slot['reconcile_current']=True
+        self.now += 200
+        self.provider.fetch.side_effect=[ProxyNotAllocated(),
+            dict(route=dict(ROUTE),next_at=1500,expires_at=99999),
+            dict(route=dict(ROUTE),next_at=1500,expires_at=99999)]
+        self.assertNotIn('proxy',self.broker.acquire('owner','b'))
+        self.assertIsNone(slot['route'])
+        self.assertTrue(slot['needs_allocation'])
+        restored=AuthProxyBroker(self.provider,self.path,['key-id'],clock=lambda:self.now)
+        self.now += 3
+        self.assertNotIn('proxy',restored.acquire('owner','b'))
+        self.assertEqual(self.provider.fetch.call_args.args,(0,True))
+        self.now += 3
+        self.assertIn('proxy',restored.acquire('owner','b'))
+
     def test_prepare_uses_durable_initial_allocation_without_issuing_permits(self):
         self.provider.fetch.side_effect = [ProxyNotAllocated(),
             dict(route=dict(ROUTE),next_at=1300,expires_at=99999)]

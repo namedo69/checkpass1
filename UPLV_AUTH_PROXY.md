@@ -1,61 +1,66 @@
-# Master-controlled auth proxy (key-entry API live; proxy disabled)
+# Master-controlled auth proxy (live for new claims)
 
-## Latest verified remediation (2026-11-30)
+## Authoritative live status (2026-11-30)
 
-This section supersedes the earlier historical blocker/candidate notes below.
+This section supersedes the historical deployment observations below.
 
-- Both user-saved keys remain private on the master; do not request them again.
-- SSH temporarily timed out but recovered. Verified master HTTPS remained healthy.
-- A truthful `CheckPass-UpLv/0.6.21` application User-Agent and JSON Accept header
-  receive HTTP200 JSON from the official no-key endpoint **on the VPS**. Official
-  POST get-current for both keys then returned documented `40001050`, not403:
-  neither key had an allocated route. No browser impersonation, provider-origin
-  workaround, certificate disabling or endpoint fallback was used.
-- The reviewed broker performed initial get-current, durably saved allocation
-  intent, waited >=3seconds, and successfully called get-new for both keys.
-  Both password SOCKS5 routes passed an independent HTTPS egress check from the
-  VPS with normal CA/hostname verification. No game authentication was performed.
-- Subsequent scheduled get-new calls succeeded. Provider responses can contain
-  transitional endpoints: a later get-current returned a different reachable
-  host, with unchanged credentials/port. New code therefore withholds permits
-  after get-new until a later get-current after >=3seconds. Readiness still needs
-  checking on each deployed worker; an endpoint can remain temporarily unreachable.
-- A later scheduled-rotation probe verified changed egress for key2 end-to-end;
-  key1's immediate post-rotation endpoint timed out, then current reconciliation
-  and a follow-up verified TLS probe succeeded with a changed egress digest too.
-  Both keys have observed before/after changed egress; immediate readiness after
-  rotation is not guaranteed. No rotation is triggered to clear a denial.
-- Provider seconds/milliseconds/ISO timestamps, `ttc` and nextRequestAt are parsed
-  conservatively. Current ttl is not remaining lifetime. HTTP429/503 Retry-After
-  is preserved, including dates and non-JSON responses. API call spacing and
-  uncertain get-new reconciliation persist across restart.
-- Private durable state now exists at
-  `~/.local/state/checkpass-auth-proxy/auth-proxy-state.json` (0600), with no permits.
-  Preserve/adopt this state on activation; do not discard it or reprovision keys.
-- Latest isolated validation:399tests,2POSIX skips on Windows, runtime integrity
-  check passes. Customized Linux master candidate:39tests pass. Worker metrics
-  now advertise exact `auth_proxy_protocol:1`; coordinator stores that capability.
-- **Production proxy remains disabled.** Live42workers are still0.6.20,capacity4;
-  the master compatibility candidate is not installed. The observed fleet has
-  active rooms. No jobs/leases/deadlines were reset, no active workers restarted,
-  no CheckPass/VVIP service restarted, and no application DB rows manually edited.
-- No Render/deployment management credential or deploy-hook setting was present
-  in the inspected local/master environments or master app_settings. A release
-  branch push cannot safely roll out42active services. Authenticated deployment
-  control plus a verified drain/persistent-state path remains a concrete rollout
-  prerequisite, separate from the now-resolved provider API access blocker.
-- The reviewed provider helper `uplv_auth_proxy.py` is now installed at
-  `/opt/checkpass/` without restarting any service or changing the running
-  coordinator. Backup/receipt:
-  `/home/sp1s/uplv-provider-helper-backup-20261130_154306/`.
-  This makes the standalone current-check utility use the fixed API client; it
-  does **not** install the full coordinator compatibility patch or enable proxy.
+- User-authorized push of `c9799f19d6bc6029b25636af375971c879d937fc` to Git
+  `main` triggered Render auto-deploy. Heartbeats verified **all 42 workers** at
+  `uplv-satellite-0.6.21-auth-proxy-staged`, capacity 4 and proxy protocol 1.
+  The version suffix is historical: proxy is now enabled on the master.
+  No Render API credential was needed. Do not redeploy merely to verify status.
+- Narrow patches to the customized VPS `master_server.py` and
+  `uplv_coordinator.py` were activated at Unix time `1796051129.3355544`.
+  Master-only maintenance took **2.593 seconds**; CheckPass/VVIP PIDs and sibling
+  unit bytes were preserved. Frozen application DB state was unchanged, including
+  37 terminal task statuses. No manual job, lease, deadline or cooldown resets.
+- **New claims require proxy for login/token acquisition only.** Claims already
+  issued before activation remain direct and finish normally. Do not revoke them
+  or retroactively change their flags. Game connections remain direct.
+- Both saved keys remain master-only in private 0700/0600 storage. The active
+  environment is `~/.local/state/checkpass-auth-proxy/master-auth-proxy.env`,
+  referenced by `checkpass-master.service.d/90-uplv-auth-proxy.conf`.
+  Preserve `auth-proxy-state.json`, including permits and tombstones.
+  **Never run standalone prepare/reconcile/rotation writers against live state.**
+- Worker HTTPS acquire/release and durable permit release are exercised live;
+  anonymous acquire remains rejected. An initial observation recorded 6 active
+  and 14 released permits; a subsequent observation recorded 42 releases.
+- Authenticated read-only worker logs confirmed proxy-required rooms with
+  `[AUTH_OK]`. A stricter observation correlated `[AUTH_PROXY]` followed by
+  `[AUTH_OK]` for the same room/slot. This proves live proxied token acquisition,
+  not game progression. No corresponding game-level increase is yet verified.
+- Worker logs also recorded HTTP429; both keys retained upstream cooldowns.
+  Queueing during those waits is intentional. Never rotate or erase waits to
+  clear denial. Zero master log rows alone did not mean no auth occurred:
+  direct authenticated `/api/logs` returned the evidence.
+- Latest isolated validation: **400 tests**, 2 POSIX skips on Windows, runtime
+  integrity check passes. Customized Linux master candidate: **40 tests** pass.
+  The explicit current-not-found `40001050` path now also clears an expired
+  saved route before durably scheduling reallocation after the provider gap;
+  live helper includes this regression-tested fix.
 
-Master-only preflight receipts are private and contain safe status fields:
-`preflight-receipt.json`, `egress-rotation-receipt.json` in the private state root.
-They are not evidence of production proxied auth or game-level progression.
+Activation backup:
+`/home/sp1s/uplv-auth-proxy-activation-backup-20261130_220521`.
+Receipts in `/home/sp1s/uplv-auth-proxy-stage-20261130/`:
+`worker-rollout-receipt.json`, `activation-receipt.json`.
 
-## Live key-entry deployment (2026-11-30)
+### Provider behavior verified before activation
+
+- The truthful `CheckPass-UpLv/0.6.21` User-Agent and JSON Accept header resolved
+  the observed API403/1010 from the VPS. No browser impersonation, alternate
+  provider origin, disabled certificate checks or restriction bypass was used.
+- Official POST get-current/get-new allocated both password SOCKS5 routes.
+  Independent TLS-verified HTTPS egress checks succeeded for both, with changed
+  egress observed across scheduled rotation. These preflight checks are not
+  evidence of production game progression or automatic post-activation rotation.
+- Provider get-new can return a transitional/unreachable endpoint. Withhold
+  permits until get-current reconciliation at least 3seconds later. Seconds,
+  milliseconds and ISO timestamps, later-of-ttc/nextRequestAt and HTTP429/503
+  Retry-After are handled conservatively and persisted across restart.
+
+## Historical deployment record (superseded, not current instructions)
+
+## Historical key-entry deployment (2026-11-30, before activation)
 
 The HTTPS `/admin/uplv` form and GET/POST `/api/admin/uplv/auth-proxy` routing
 are now installed. Only eight routing lines were added to the freshly captured
@@ -105,7 +110,7 @@ Windows) plus its offline runtime check. These are not live proxy/rotation or
 game-progression proof. The candidate remains staged while provider access is
 blocked and active work must be drained safely for worker adoption.
 
-## Activation prerequisites
+## Configuration and rollout rules
 
 1. Provider confirmed by the user: **https://app.kiotproxy.com/dashboards**.
    Use only the official kiotproxy.com API below; never send keys to lookalikes.
@@ -118,8 +123,8 @@ blocked and active work must be drained safely for worker adoption.
    health 200 master JSON, anonymous proxy API 401 JSON. No firewall, DNS or
    Cloudflare settings were changed. A narrowly scoped worker connection route
    can use this existing HTTPS origin without a global DNS/socket override;
-   authenticated origin access from VPS and development is verified; reachability
-   from the deployed workers still needs testing.
+    authenticated origin access from VPS and development is verified; deployed
+    workers have now exercised authenticated acquire/release through this route.
    Do not disguise clients or disable certificate verification. Legacy HTTP is
    rejected for proxy credential delivery. The new worker routes proxy acquire/
    release only over direct-origin HTTPS. Existing room/game URLs stay unchanged.
@@ -142,9 +147,10 @@ blocked and active work must be drained safely for worker adoption.
    UPLV_AUTH_PROXY_MAX_PARALLEL=4
    ```
 
-5. Deploy compatible master/worker code with proxy disabled first. Drain old
-   room leases before activation: old already-issued claims do not retroactively
-   require proxy. Do not revoke active games or automatically reopen jobs.
+5. Deploy compatible master/worker code before activation. Already-issued claims
+   do not retroactively require proxy: preserve them while new claims require it.
+   Full proxy coverage is eventual as old claims finish; do not revoke active
+   games, force drain, or automatically reopen jobs.
 6. Preserve private broker state during restart. Missing/abandoned permits must
    not be cleared automatically by timeout; first establish the owning auth is
    stopped. Worker state directory/outbox must also remain durable.
@@ -161,9 +167,8 @@ Inputs are cleared after submission and never saved to browser storage. Existing
 keys or broker state cannot be overwritten from the web form. The private file
 is shared with the SSH fallback below. No provider API is called when saving.
 
-The web form is not live until both `master_server.py` routing and its helper/UI
-are installed. Updating HTML alone is not sufficient and must not advertise a
-working save button against the old master.
+The web form and matching master routing/helper are live. Updating HTML alone
+would not be sufficient for a new installation.
 
 ### SSH fallback
 
@@ -183,10 +188,10 @@ calls the provider. `check-current` calls the official current endpoint only and
 outputs safe booleans/lifetime fields, not keys, passwords or endpoints. It does
 not allocate/rotate a proxy or test game login. No key is sent to workers.
 
-Do not enable simply by changing the template: all workers must first adopt the
-compatible release and old direct claims must drain. Live master installation
-must be performed only at an idle maintenance point. Never delete broker state
-or reopen stopped jobs to force activation.
+The current deployment is already enabled: do not run init/check-current or
+standalone preflight writers while the broker owns these keys/state. For future
+rollouts, verify worker compatibility first and preserve existing claim semantics.
+Never delete broker state or reopen stopped jobs to force activation.
 
 ## Routing behavior
 
@@ -221,12 +226,11 @@ or reopen stopped jobs to force activation.
   Tombstones intentionally persist to reject delayed acquire requests. Large
   deployments need operator-reviewed compaction at a quiescent maintenance point.
 
-## Known staging limitations
+## Operational limitations
 
-- No real provider key, billable allocation/rotation, Garena login, egress IP
-  continuity or before/after game-level verification has been exercised.
-- Provider identity and HTTPS health have been verified; authenticated API
-  forwarding and adoption by every worker remain activation prerequisites.
+- Real provider allocation/rotation, changed HTTPS egress and live proxied token
+  acquisition have been exercised. Before/after game-level progression remains
+  unverified. Do not equate old successful task counts with proxied game proof.
 - Only documented current-not-found40001050 permits initial allocation on a later
   request after >=3seconds. Denials, unknown/expired/locked keys and ambiguous
   failures never authorize allocation. No provider whitelist is altered.
@@ -239,11 +243,11 @@ or reopen stopped jobs to force activation.
   no replay acknowledgment or further rotation occurs until operator recovery.
 - Restart/state paths need a single master owner; do not run two broker processes
   against one key set. External/manual rotation of the same keys is unsupported.
-- Customized VPS master must receive narrow reviewed hunks in a separate safe
-  installation; do not overwrite it with repository master_server.py.
+- Customized VPS master received narrow reviewed hunks; future updates must
+  preserve them and other live customizations, not replace it wholesale.
 - This feature does not fix master admission contention or TCP/session denials.
 
-## Read-only production inspection (2026-11-30)
+## Historical read-only production inspection (before rollout)
 
 - 42 fresh workers, all `0.6.20-fixed-web10`, capacity 4; 168 running,
   unexpired owned rooms, one open job. No job/lease/service changes were made.
@@ -261,7 +265,7 @@ or reopen stopped jobs to force activation.
 
 API reference: https://api.kiotproxy.com/v3/api-docs/public
 
-## Candidate validation
+## Historical candidate validation (before rollout)
 
 - Worker candidate: `0.6.21-auth-proxy-staged`; isolated HEAD export plus only
   reviewed feature files passes 368 offline tests and the runtime integrity check.
@@ -286,18 +290,15 @@ API reference: https://api.kiotproxy.com/v3/api-docs/public
   additions over its freshly captured customized HTML/master source; live files
   and service PIDs are unchanged.
 
-## Remaining activation checklist
+## Remaining live verification
 
-1. Keys are already provisioned and both password SOCKS5 routes have been verified
-   from VPS. Preserve existing private state; do not run init or request keys again.
-   Recheck endpoint readiness/lifetime before activation. Saving alone enables nothing.
-2. Arrange an idle maintenance point. Do not STOP/reopen production jobs or
-   change leases/deadlines solely to install the release. Master candidate source
-   hashes must still match the fresh capture. Sibling dependency guards must pass.
-3. Install the customized master compatibility patch with proxy disabled, then
-   roll out workers at a safe drain point; Dockerfile includes all new modules.
-4. Verify every worker version and HTTPS origin reachability. Provision private
-   durable state and attach the reviewed master environment configuration only
-   after old direct claims have drained; never delete unknown permits.
-5. Enable in a safe maintenance window; verify actual before/after game levels
-   independently of auth/token success. Until then UpLv is still direct auth.
+1. Observe same-room/slot proxied auth followed by real game/profile levels and
+   a later level increase; do not create production test jobs or use old direct
+   room successes as proof.
+2. Observe broker-owned scheduled rotation after active permits drain and existing
+   cooldowns expire, with current reconciliation before new permits. Standalone
+   preflight rotation already passed; do not invoke it against live state.
+3. Monitor eventual migration from old direct claims without forcing restarts,
+   revoking leases, changing deadlines or reopening stopped jobs.
+4. Preserve 42workers, 4rooms/worker and 5accounts/room. Two keys share auth
+   capacity; they do not create 42independent IPs or remove upstream rate limits.
