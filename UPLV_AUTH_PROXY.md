@@ -1,5 +1,60 @@
 # Master-controlled auth proxy (key-entry API live; proxy disabled)
 
+## Latest verified remediation (2026-11-30)
+
+This section supersedes the earlier historical blocker/candidate notes below.
+
+- Both user-saved keys remain private on the master; do not request them again.
+- SSH temporarily timed out but recovered. Verified master HTTPS remained healthy.
+- A truthful `CheckPass-UpLv/0.6.21` application User-Agent and JSON Accept header
+  receive HTTP200 JSON from the official no-key endpoint **on the VPS**. Official
+  POST get-current for both keys then returned documented `40001050`, not403:
+  neither key had an allocated route. No browser impersonation, provider-origin
+  workaround, certificate disabling or endpoint fallback was used.
+- The reviewed broker performed initial get-current, durably saved allocation
+  intent, waited >=3seconds, and successfully called get-new for both keys.
+  Both password SOCKS5 routes passed an independent HTTPS egress check from the
+  VPS with normal CA/hostname verification. No game authentication was performed.
+- Subsequent scheduled get-new calls succeeded. Provider responses can contain
+  transitional endpoints: a later get-current returned a different reachable
+  host, with unchanged credentials/port. New code therefore withholds permits
+  after get-new until a later get-current after >=3seconds. Readiness still needs
+  checking on each deployed worker; an endpoint can remain temporarily unreachable.
+- A later scheduled-rotation probe verified changed egress for key2 end-to-end;
+  key1's immediate post-rotation endpoint timed out, then current reconciliation
+  and a follow-up verified TLS probe succeeded with a changed egress digest too.
+  Both keys have observed before/after changed egress; immediate readiness after
+  rotation is not guaranteed. No rotation is triggered to clear a denial.
+- Provider seconds/milliseconds/ISO timestamps, `ttc` and nextRequestAt are parsed
+  conservatively. Current ttl is not remaining lifetime. HTTP429/503 Retry-After
+  is preserved, including dates and non-JSON responses. API call spacing and
+  uncertain get-new reconciliation persist across restart.
+- Private durable state now exists at
+  `~/.local/state/checkpass-auth-proxy/auth-proxy-state.json` (0600), with no permits.
+  Preserve/adopt this state on activation; do not discard it or reprovision keys.
+- Latest isolated validation:399tests,2POSIX skips on Windows, runtime integrity
+  check passes. Customized Linux master candidate:39tests pass. Worker metrics
+  now advertise exact `auth_proxy_protocol:1`; coordinator stores that capability.
+- **Production proxy remains disabled.** Live42workers are still0.6.20,capacity4;
+  the master compatibility candidate is not installed. The observed fleet has
+  active rooms. No jobs/leases/deadlines were reset, no active workers restarted,
+  no CheckPass/VVIP service restarted, and no application DB rows manually edited.
+- No Render/deployment management credential or deploy-hook setting was present
+  in the inspected local/master environments or master app_settings. A release
+  branch push cannot safely roll out42active services. Authenticated deployment
+  control plus a verified drain/persistent-state path remains a concrete rollout
+  prerequisite, separate from the now-resolved provider API access blocker.
+- The reviewed provider helper `uplv_auth_proxy.py` is now installed at
+  `/opt/checkpass/` without restarting any service or changing the running
+  coordinator. Backup/receipt:
+  `/home/sp1s/uplv-provider-helper-backup-20261130_154306/`.
+  This makes the standalone current-check utility use the fixed API client; it
+  does **not** install the full coordinator compatibility patch or enable proxy.
+
+Master-only preflight receipts are private and contain safe status fields:
+`preflight-receipt.json`, `egress-rotation-receipt.json` in the private state root.
+They are not evidence of production proxied auth or game-level progression.
+
 ## Live key-entry deployment (2026-11-30)
 
 The HTTPS `/admin/uplv` form and GET/POST `/api/admin/uplv/auth-proxy` routing
@@ -143,7 +198,7 @@ or reopen stopped jobs to force activation.
   Completed flows free capacity immediately, without waiting for IP rotation.
   This is not42independent egress IPs. Existing4rooms/worker and worker-local
   serialized auth remain unchanged.
-- Rotation happens on demand at >=120seconds, also respecting nextRequestAt,
+- Rotation happens on demand at >=120seconds, respecting nextRequestAt and ttc,
   and only after all permits are explicitly released. Once rotation is due,
   the key temporarily stops new admission so active auth flows can drain.
   Before that, keep reusing the same IP for new auth flows. Never rotate on rejection
@@ -172,8 +227,9 @@ or reopen stopped jobs to force activation.
   continuity or before/after game-level verification has been exercised.
 - Provider identity and HTTPS health have been verified; authenticated API
   forwarding and adoption by every worker remain activation prerequisites.
-- Empty/unavailable get-current fails closed; this staging implementation does
-  not auto-allocate a previously unused key or alter its provider whitelist.
+- Only documented current-not-found40001050 permits initial allocation on a later
+  request after >=3seconds. Denials, unknown/expired/locked keys and ambiguous
+  failures never authorize allocation. No provider whitelist is altered.
 - Active permit lost with permanently destroyed worker storage blocks that key.
   Explicit operator recovery is required; unsafe timed rotation is not added.
 - A worker restart during active auth keeps that permit pending for operator
@@ -232,9 +288,9 @@ API reference: https://api.kiotproxy.com/v3/api-docs/public
 
 ## Remaining activation checklist
 
-1. Enter keys at HTTPS `/admin/uplv` (admin session); SSH `uplv_proxy_setup.py init`
-   remains a fallback. Separately run `check-current` and verify password SOCKS5
-   and remaining lifetime. Saving alone makes no provider call and enables nothing.
+1. Keys are already provisioned and both password SOCKS5 routes have been verified
+   from VPS. Preserve existing private state; do not run init or request keys again.
+   Recheck endpoint readiness/lifetime before activation. Saving alone enables nothing.
 2. Arrange an idle maintenance point. Do not STOP/reopen production jobs or
    change leases/deadlines solely to install the release. Master candidate source
    hashes must still match the fresh capture. Sibling dependency guards must pass.

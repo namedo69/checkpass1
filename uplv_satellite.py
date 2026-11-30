@@ -110,6 +110,7 @@ class Metrics:
                  'threads': threading.active_count(), 'uptime_seconds': int(now - self.started),
                   'capacity': 4,
                    'direct_game_protocol': 1,
+                   'auth_proxy_protocol': 1,
                    'worker_version': VERSION,
                    'auth_web_session': 1,
                    'ban_only_failure': 1}

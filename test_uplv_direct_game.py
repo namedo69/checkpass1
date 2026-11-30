@@ -64,6 +64,14 @@ class DirectGameTests(unittest.TestCase):
             self.assertEqual(json.loads(self.store.fetchone(
                 'SELECT metrics_json FROM uplv_satellites WHERE id=?', ('telemetry',))[0]), {})
 
+    def test_proxy_capability_is_exact_and_does_not_store_secrets(self):
+        for value in (1, True, '1', 0, None):
+            self.pool.presence(dict(satellite_id='proxy-telemetry', metrics={
+                'auth_proxy_protocol':value,'provider_key':'must-not-be-stored'}))
+            metrics=json.loads(self.store.fetchone(
+                'SELECT metrics_json FROM uplv_satellites WHERE id=?', ('proxy-telemetry',))[0])
+            self.assertEqual(metrics,{'auth_proxy_protocol':1} if type(value) is int and value==1 else {})
+
     def test_upload_and_add_go_straight_to_game_queue_without_level_claim(self):
         self.pool.pool_add(dict(job_id=self.job, accounts='extra|unused'))
         self.assertEqual(self.created['screening_accounts'], 0)

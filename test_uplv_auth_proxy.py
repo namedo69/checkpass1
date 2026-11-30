@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT/'uplv_runtime/pve_backend'))
-from uplv_auth_proxy import AuthProxyBroker, KiotProvider, ProxyUnavailable, validate_route
+from uplv_auth_proxy import (AuthProxyBroker, KiotProvider, ProxyUnavailable,
+                             ProxyNotAllocated, ProviderWait, timestamp, validate_route)
 from uplv_auth_proxy_transport import AuthProxyClient, AuthProxyTransport
 
 
@@ -51,8 +52,11 @@ class BrokerTests(unittest.TestCase):
         self.provider.fetch.assert_called_once()
         restored.release('owner', 'request')
         self.now += 3
-        self.assertIn('proxy', restored.acquire('peer', 'new'))
+        self.assertNotIn('proxy', restored.acquire('peer', 'new'))
         self.assertEqual(self.provider.fetch.call_args.args, (0, True))
+        self.now += 3
+        self.assertIn('proxy', restored.acquire('peer', 'new'))
+        self.assertEqual(self.provider.fetch.call_args.args, (0, False))
 
     def test_120seconds_and_provider_next_request_are_both_honored(self):
         self.provider.fetch.side_effect = lambda *args: dict(route=dict(ROUTE), next_at=1300, expires_at=99999)
@@ -73,6 +77,8 @@ class BrokerTests(unittest.TestCase):
         self.assertNotIn('proxy', self.broker.acquire('peer', 'b'))
         self.provider.fetch.assert_called_once()
         self.now = 2800
+        self.assertNotIn('proxy', self.broker.acquire('peer', 'b'))
+        self.now += 3
         self.assertIn('proxy', self.broker.acquire('peer', 'b'))
 
     def test_start_spacing_can_use_second_key_immediately(self):
@@ -103,8 +109,10 @@ class BrokerTests(unittest.TestCase):
         self.broker.release('one','a')
         self.assertNotIn('proxy',self.broker.acquire('three','c'))
         self.broker.release('two','b')
-        self.assertIn('proxy',self.broker.acquire('three','c'))
+        self.assertNotIn('proxy',self.broker.acquire('three','c'))
         self.assertEqual(self.provider.fetch.call_args.args,(0,True))
+        self.now += 3
+        self.assertIn('proxy',self.broker.acquire('three','c'))
 
     def test_parallel_key_cooldown_blocks_admission_without_revoking_active_peer(self):
         self.broker.acquire('one','a')
@@ -125,6 +133,89 @@ class BrokerTests(unittest.TestCase):
         self.assertNotIn('proxy', self.broker.acquire('owner', 'a'))
         self.assertNotIn('proxy', self.broker.acquire('owner', 'a'))
         self.provider.fetch.assert_called_once()
+
+    def test_empty_key_allocates_only_after_documented_error_and_three_seconds(self):
+        self.provider.fetch.side_effect = [ProxyNotAllocated(),
+            dict(route=dict(ROUTE), next_at=1300, expires_at=99999),
+            dict(route=dict(ROUTE), next_at=1300, expires_at=99999)]
+        self.assertNotIn('proxy', self.broker.acquire('owner', 'a'))
+        self.assertTrue(self.broker.slots[0]['needs_allocation'])
+        restored = AuthProxyBroker(self.provider, self.path, ['key-id'], clock=lambda:self.now)
+        self.now += 2.9
+        self.assertNotIn('proxy', restored.acquire('owner', 'a'))
+        self.provider.fetch.assert_called_once_with(0, False)
+        self.now += .1
+        self.assertNotIn('proxy', restored.acquire('owner', 'a'))
+        self.assertEqual(self.provider.fetch.call_args.args, (0, True))
+        self.assertFalse(restored.slots[0]['needs_allocation'])
+        self.assertTrue(restored.slots[0]['reconcile_current'])
+        self.now += 3
+        self.assertIn('proxy',restored.acquire('owner','a'))
+        self.assertFalse(restored.slots[0]['reconcile_current'])
+
+    def test_provider_retry_after_blocks_allocation_and_rotation(self):
+        self.provider.fetch.side_effect = ProviderWait(1800)
+        self.assertNotIn('proxy', self.broker.acquire('owner', 'a'))
+        self.now += 1799
+        self.assertNotIn('proxy', self.broker.acquire('owner', 'a'))
+        self.provider.fetch.assert_called_once_with(0, False)
+        self.assertFalse(self.broker.slots[0]['needs_allocation'])
+
+    def test_prepare_uses_durable_initial_allocation_without_issuing_permits(self):
+        self.provider.fetch.side_effect = [ProxyNotAllocated(),
+            dict(route=dict(ROUTE),next_at=1300,expires_at=99999)]
+        self.assertTrue(self.broker.prepare()[0]['needs_allocation'])
+        self.assertNotIn('fixture',str(self.broker.prepare()))
+        self.provider.fetch.assert_called_once_with(0,False)
+        self.now += 3
+        restored=AuthProxyBroker(self.provider,self.path,['key-id'],clock=lambda:self.now)
+        self.assertTrue(restored.prepare()[0]['password_socks5'])
+        self.assertEqual(restored.slots[0]['permits'],{})
+        self.assertEqual(self.provider.fetch.call_args.args,(0,True))
+
+    def test_failed_provider_call_spacing_survives_restart_and_latency(self):
+        def fail(*args):
+            self.now += 15
+            raise ProxyUnavailable()
+        self.provider.fetch.side_effect=fail
+        self.broker.acquire('owner','a')
+        restored=AuthProxyBroker(self.provider,self.path,['key-id'],clock=lambda:self.now)
+        restored.acquire('owner','b')
+        self.provider.fetch.assert_called_once()
+        self.assertGreaterEqual(restored.slots[0]['cooldown_until'],1025)
+
+    def test_prepare_never_rotates_an_active_permit(self):
+        self.broker.acquire('owner','a')
+        self.now += 1000
+        self.assertEqual(self.broker.prepare()[0]['active_permits'],1)
+        self.provider.fetch.assert_called_once_with(0,False)
+
+    def test_uncertain_allocation_reconciles_current_instead_of_rotating_again(self):
+        self.provider.fetch.side_effect=[ProxyNotAllocated(),ProxyUnavailable(),
+            dict(route=dict(ROUTE),next_at=1500,expires_at=99999)]
+        self.broker.prepare()
+        self.now += 3
+        self.broker.prepare()
+        self.assertEqual(self.provider.fetch.call_args.args,(0,True))
+        self.now += 10
+        restored=AuthProxyBroker(self.provider,self.path,['key-id'],clock=lambda:self.now)
+        self.assertTrue(restored.prepare()[0]['password_socks5'])
+        self.assertEqual(self.provider.fetch.call_args.args,(0,False))
+
+    def test_successful_rotation_never_exposes_transitional_endpoint(self):
+        temporary=dict(ROUTE,host='1.1.1.1')
+        self.provider.fetch.side_effect=[dict(route=dict(ROUTE),next_at=0,expires_at=99999),
+            dict(route=temporary,next_at=0,expires_at=99999),
+            dict(route=dict(ROUTE),next_at=0,expires_at=99999)]
+        self.broker.acquire('owner','a')
+        self.broker.release('owner','a')
+        self.now += 120
+        self.assertNotIn('proxy',self.broker.acquire('owner','b'))
+        self.assertEqual(self.broker.slots[0]['permits'],{})
+        restored=AuthProxyBroker(self.provider,self.path,['key-id'],clock=lambda:self.now)
+        self.now += 3
+        self.assertEqual(restored.acquire('owner','b')['proxy'],ROUTE)
+        self.assertEqual([c.args for c in self.provider.fetch.call_args_list],[(0,False),(0,True),(0,False)])
 
     def test_release_wrong_owner_rejected_and_duplicate_safe(self):
         self.broker.acquire('owner', 'a')
@@ -181,7 +272,8 @@ class ProviderTests(unittest.TestCase):
         response.__enter__ = Mock(return_value=response)
         response.__exit__ = Mock(return_value=False)
         response.read.return_value = json.dumps(dict(success=True, data=dict(host='8.8.8.8',
-            socks5Port=1080, proxyUser='fixture', proxyPass='unused', ttl=900))).encode()
+            socks5Port=1080, proxyUser='fixture', proxyPass='unused',
+            expirationAt=1900000000000, ttc=120, ttl=900))).encode()
         opener = Mock()
         opener.open.return_value = response
         with patch('uplv_auth_proxy.urllib.request.build_opener', return_value=opener):
@@ -190,6 +282,96 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(request.full_url, KiotProvider.BASE+'get-current')
         self.assertNotIn('synthetic-secret', request.full_url)
         self.assertEqual(json.loads(request.data)['authMode'], 'password')
+        self.assertEqual(request.get_header('User-agent'), KiotProvider.USER_AGENT)
+        self.assertNotIn('Mozilla', request.get_header('User-agent'))
+
+    def fetch_payload(self, payload, rotate=False, status=200, headers=None):
+        response = Mock(status=status, headers=headers or {})
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read.return_value = json.dumps(payload).encode()
+        opener = Mock()
+        opener.open.return_value = response
+        with patch('uplv_auth_proxy.urllib.request.build_opener', return_value=opener), \
+                patch('uplv_auth_proxy.time.time', return_value=1800000000):
+            return KiotProvider(['synthetic-secret']).fetch(0, rotate)
+
+    def payload(self, **changes):
+        return dict(success=True, data=dict(host='8.8.8.8', socks5Port=1080,
+            proxyUser='fixture', proxyPass='unused', expirationAt=1900000000000,
+            ttc=120, **changes))
+
+    def test_timestamps_accept_milliseconds_seconds_and_timezone_iso_only(self):
+        self.assertEqual(timestamp(1800000000000),1800000000)
+        self.assertEqual(timestamp(1800000000),1800000000)
+        self.assertEqual(timestamp('2027-01-15T08:00:00Z'),1800000000)
+        for value in (True, False, -1, 10**400, float('nan'), float('inf'), '2026-01-01', None):
+            self.assertEqual(timestamp(value),0)
+
+    def test_ttc_and_absolute_next_request_choose_later_deadline(self):
+        data=self.fetch_payload(self.payload(nextRequestAt=1800000300000))
+        self.assertEqual(data['expires_at'],1900000000)
+        self.assertEqual(data['next_at'],1800000300)
+        self.assertEqual(self.fetch_payload(self.payload())['next_at'],1800000120)
+
+    def test_current_ttl_is_not_remaining_lifetime_and_unknown_rotation_time_rejected(self):
+        payload=self.payload(ttl=900)
+        del payload['data']['expirationAt']
+        with self.assertRaises(ProxyUnavailable):self.fetch_payload(payload)
+        self.assertEqual(self.fetch_payload(payload,rotate=True)['expires_at'],1800000900)
+        payload=self.payload()
+        del payload['data']['ttc']
+        with self.assertRaises(ProxyUnavailable):self.fetch_payload(payload)
+
+    def test_only_explicit_current_not_found_allows_initial_allocation(self):
+        payload=dict(success=False,code=40001050,message='synthetic-secret')
+        with self.assertRaises(ProxyNotAllocated):self.fetch_payload(payload)
+        for code in (40400006,40001031,40001082,40001191):
+            with self.assertRaises(ProxyUnavailable) as caught:
+                self.fetch_payload(dict(success=False,code=code))
+            self.assertNotIsInstance(caught.exception,ProxyNotAllocated)
+        with self.assertRaises(ProxyUnavailable) as caught:self.fetch_payload(payload,status=403)
+        self.assertNotIsInstance(caught.exception,ProxyNotAllocated)
+
+    def test_provider_wait_preserves_retry_after_and_no_secret_exception(self):
+        with self.assertRaises(ProviderWait) as caught:
+            self.fetch_payload({},status=429,headers={'Retry-After':'1800'})
+        self.assertEqual(caught.exception.seconds,1800)
+        self.assertEqual(str(caught.exception),'Auth proxy unavailable')
+        for code in (40001129,40001130,40001197):
+            with self.assertRaises(ProviderWait) as caught:
+                self.fetch_payload(dict(success=False,code=code))
+            self.assertGreaterEqual(caught.exception.seconds,3)
+
+    def test_http_error_retry_after_date_and_non_json_body(self):
+        import io
+        import urllib.error
+        error=urllib.error.HTTPError(KiotProvider.BASE+'get-current',503,'unavailable',
+            {'Retry-After':'Fri, 15 Jan 2027 08:30:00 GMT'},io.BytesIO(b'not JSON'))
+        opener=Mock()
+        opener.open.side_effect=error
+        with patch('uplv_auth_proxy.urllib.request.build_opener',return_value=opener), \
+                patch('uplv_auth_proxy.time.time',return_value=1800000000):
+            with self.assertRaises(ProviderWait) as caught:
+                KiotProvider(['synthetic-secret']).fetch(0,False)
+        self.assertEqual(caught.exception.seconds,1800)
+
+    def test_missing_proxy_error_from_new_does_not_authorize_more_allocation(self):
+        with self.assertRaises(ProxyUnavailable) as caught:
+            self.fetch_payload(dict(success=False,code=40001050),rotate=True,status=400)
+        self.assertNotIsInstance(caught.exception,ProxyNotAllocated)
+
+    def test_malformed_json_and_oversized_responses_are_redacted(self):
+        for raw in (b'synthetic-secret',b'[]',b'x'*65537):
+            response=Mock(status=200,headers={})
+            response.__enter__=Mock(return_value=response)
+            response.__exit__=Mock(return_value=False)
+            response.read.return_value=raw
+            opener=Mock()
+            opener.open.return_value=response
+            with patch('uplv_auth_proxy.urllib.request.build_opener',return_value=opener):
+                with self.assertRaisesRegex(ProxyUnavailable,'^Auth proxy unavailable$'):
+                    KiotProvider(['synthetic-secret']).fetch(0,False)
 
     def test_provider_error_never_leaks_key_or_body(self):
         with patch('uplv_auth_proxy.urllib.request.build_opener', side_effect=RuntimeError('secret raw body')):
@@ -205,6 +387,10 @@ class ProviderTests(unittest.TestCase):
 
 
 class ControlPlaneTransportTests(unittest.TestCase):
+    def test_worker_advertises_proxy_capability_for_rollout_audit(self):
+        from uplv_satellite import Metrics
+        self.assertEqual(Metrics().snapshot()['auth_proxy_protocol'],1)
+
     def test_proxy_api_uses_no_redirect_and_no_environment_proxy(self):
         import urllib.request
         from uplv_satellite import Client

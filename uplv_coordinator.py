@@ -205,7 +205,7 @@ class UpLvCoordinator(AuthProxyCoordinator, AccountPool):
             value = body.get('metrics', {}).get(key)
             if isinstance(value, (int, float)) and 0 <= value < 1e12:
                 metrics[key] = value
-        for key in ('direct_game_protocol', 'auth_web_session', 'ban_only_failure'):
+        for key in ('direct_game_protocol', 'auth_web_session', 'ban_only_failure', 'auth_proxy_protocol'):
             value = body.get('metrics', {}).get(key)
             if type(value) is int and value == 1:
                 metrics[key] = value
