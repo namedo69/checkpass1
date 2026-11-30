@@ -1,4 +1,33 @@
-# Master-controlled auth proxy (staged, disabled by default)
+# Master-controlled auth proxy (key-entry API live; proxy disabled)
+
+## Live key-entry deployment (2026-11-30)
+
+The HTTPS `/admin/uplv` form and GET/POST `/api/admin/uplv/auth-proxy` routing
+are now installed. Only eight routing lines were added to the freshly captured
+customized master, along with `uplv_proxy_admin.py`. The coordinator, account
+pool, existing customized HTML and workers were not replaced.
+
+- Explicitly authorized master-only maintenance took 3.13 seconds. At the final
+  preflight there were no open UpLv jobs or owned rooms; maintenance did not STOP
+  jobs or force them idle. The earlier 168-room observation is historical.
+- CheckPass/VVIP PIDs stayed unchanged. Their `Requires` relationships were
+  temporarily isolated and unit bytes restored exactly after master recovered.
+- 24,514 historical terminal task statuses and the stopped job were preserved;
+  the installer issued no application database writes or deadline/lease resets.
+- All 14 admin/setup tests passed on Linux. Offline dispatch checks against the
+  installed handler cover GET and POST with mocked admin authorization/storage.
+  No production admin session was created or impersonated; an authenticated
+  browser save with real keys remains untested.
+- External verified HTTPS serves the form (200) and rejects anonymous API access
+  (403). Redacted storage status reports zero keys, `can_save: true`, no broker
+  state and proxy disabled. No fake keys, provider calls or production test jobs.
+- All 42 workers remain fresh, version `0.6.20-fixed-web10`, capacity 4.
+- Backup: `/home/sp1s/uplv-admin-api-backup-20261130_141851`.
+  Receipt: `/home/sp1s/uplv-admin-api-only-20261130/maintenance-receipt.json`.
+
+Log in as admin, hard-refresh `/admin/uplv`, and use **Lưu key trên master**.
+Saving does not enable proxy. The full master broker compatibility patch and
+worker rollout below are still staged, not deployed.
 
 ## Activation prerequisites
 
@@ -182,8 +211,9 @@ API reference: https://api.kiotproxy.com/v3/api-docs/public
 
 ## Remaining activation checklist
 
-1. Enter keys using `uplv_proxy_setup.py init` over the existing authorized SSH
-   terminal; run `check-current` and verify password SOCKS5 and remaining lifetime.
+1. Enter keys at HTTPS `/admin/uplv` (admin session); SSH `uplv_proxy_setup.py init`
+   remains a fallback. Separately run `check-current` and verify password SOCKS5
+   and remaining lifetime. Saving alone makes no provider call and enables nothing.
 2. Arrange an idle maintenance point. Do not STOP/reopen production jobs or
    change leases/deadlines solely to install the release. Master candidate source
    hashes must still match the fresh capture. Sibling dependency guards must pass.
