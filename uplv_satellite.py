@@ -17,7 +17,7 @@ import uplv_config as config
 from uplv_logs import RoomLogs
 from uplv_auth_policy import clean_auth_wait
 
-VERSION = 'uplv-satellite-0.6.20-fixed-web10'
+VERSION = 'uplv-satellite-0.6.21-auth-proxy-staged'
 
 
 class RevokedLease(RuntimeError):
@@ -25,16 +25,26 @@ class RevokedLease(RuntimeError):
 
 
 class Client:
-    def __init__(self, url, token):
+    def __init__(self, url, token, auth_proxy_url=None, auth_proxy_origin=''):
         self.url, self.token = url.rstrip('/'), token
+        self.auth_proxy_url = (auth_proxy_url or url).rstrip('/')
+        self.auth_proxy_origin = auth_proxy_origin
 
     def post(self, action, body):
-        request = urllib.request.Request(self.url + '/api/uplv/' + action,
+        proxy_action = action.startswith('auth-proxy/')
+        if proxy_action:
+            from uplv_control_tls import open_control
+        base_url = self.auth_proxy_url if proxy_action else self.url
+        request = urllib.request.Request(base_url + '/api/uplv/' + action,
                                          json.dumps(body).encode(),
                                          {'Authorization': 'Bearer ' + self.token,
                                           'Content-Type': 'application/json'})
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            # Never forward worker bearer/lease tokens or accept proxy
+            # credentials through a redirect, downgrade or environment proxy.
+            response = (open_control(request, origin_ip=self.auth_proxy_origin, timeout=10)
+                        if proxy_action else urllib.request.urlopen(request, timeout=10))
+            with response:
                 data = json.load(response)
         except urllib.error.HTTPError as exc:
             if exc.code == 400:
@@ -125,6 +135,9 @@ class Satellite:
         self.master_seen = 0
         self.last_control_error = ''
 
+        from uplv_auth_proxy_transport import AuthProxyClient
+        self.auth_proxy = AuthProxyClient(client, self.state_dir)
+
     def health_status(self):
         age = time.monotonic() - self.loop_seen
         return {'id': self.id, 'commit': os.environ.get('RENDER_GIT_COMMIT', 'local'),
@@ -166,6 +179,9 @@ class Satellite:
         # old delivery acknowledgement cannot unlink the next lease's report.
         checkpoint = self.state_dir / ('pending_report_' + room['id'] + '_' + uuid.uuid4().hex + '.json')
         base = {'satellite_id': self.id, 'room_id': room['id'], 'lease_token': room['lease_token']}
+        if room.get('auth_proxy_required') is True:
+            room['_auth_proxy_client'] = self.auth_proxy
+            room['_auth_proxy_owner'] = dict(base, versions=versions)
 
         def status(index, message):
             safe_message = logs.add(index, message)
@@ -335,6 +351,8 @@ class Satellite:
         finally:
             done.set()
             thread.join(timeout=12)
+            room.pop('_auth_proxy_client', None)
+            room.pop('_auth_proxy_owner', None)
         with lock:
             for index in range(len(room['accounts'])):
                 key = str(index)
@@ -396,6 +414,7 @@ class Satellite:
     def report_loop(self, stop, wake):
         while not stop.is_set():
             self.report_wake.clear()
+            self.auth_proxy.flush()
             self.flush_report()
             # Acknowledged reports may have freed capacity on the master.
             wake.set()
@@ -580,6 +599,7 @@ class Satellite:
                                                           'verify_protocol': 1,
                                                           'screen_protocol': 1,
                                                           'direct_game_protocol': 1,
+                                                          'auth_proxy_protocol': 1,
                                                           'metrics': self.metrics.snapshot()})
                         request_id = uuid.uuid4().hex
                         self.master_seen = time.monotonic()
@@ -634,7 +654,10 @@ def main():
         token = secret.read_text(encoding='utf-8').strip() if secret.is_file() else config.MASTER_TOKEN
     if not token:
         raise RuntimeError('Set MASTER_TOKEN or mount the master token secret file')
-    client = Client(os.environ.get('MASTER_URL', config.MASTER_URL), token)
+    from uplv_control_tls import proxy_control_settings
+    master_url = os.environ.get('MASTER_URL', config.MASTER_URL)
+    proxy_url, proxy_origin = proxy_control_settings(master_url, os.environ)
+    client = Client(master_url, token, auth_proxy_url=proxy_url, auth_proxy_origin=proxy_origin)
     identity = Path(state) / 'satellite-id'
     if not identity.exists():
         identity.write_text('uplv-' + uuid.uuid4().hex[:16], encoding='utf-8')

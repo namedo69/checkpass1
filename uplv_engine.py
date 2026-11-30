@@ -225,9 +225,25 @@ class Engine:
                     return cached
                 gate.last_start = time.monotonic()
                 auth_progress('[AUTH] phase=login level=unconfirmed')
+                permit = None
                 try:
-                    bundle = login(user, password, device(user)['device_id'], timeout=20,
-                                   with_sso_key=False, progress=auth_progress, stop_event=stop)
+                    if room.get('auth_proxy_required') is True:
+                        from uplv_auth_proxy_transport import AuthProxyTransport
+                        from uplv_auth_proxy import ProxyUnavailable
+                        proxy_client = room.get('_auth_proxy_client')
+                        if proxy_client is None:
+                            raise ProxyUnavailable()
+                        permit = proxy_client.acquire(room['_auth_proxy_owner'], stop, auth_progress)
+                        if stop.is_set():
+                            raise RuntimeError('Stopped')
+                        auth_progress('[AUTH_PROXY] route=socks5 action=acquired')
+                        with AuthProxyTransport(permit['reply']['proxy'], stop,
+                                permit['reply']['max_auth_seconds']) as transport:
+                            bundle = login(user, password, device(user)['device_id'], timeout=20,
+                                with_sso_key=False, progress=auth_progress, **transport.login_options())
+                    else:
+                        bundle = login(user, password, device(user)['device_id'], timeout=20,
+                                       with_sso_key=False, progress=auth_progress, stop_event=stop)
                 except Exception as exc:
                     if stop.is_set() or str(exc) == 'Stopped':
                         raise RuntimeError('Stopped') from None
@@ -244,7 +260,10 @@ class Engine:
                     kind = 'rate_limit' if throttle else 'login'
                     auth_progress('[AUTH_ERROR] level=unconfirmed ' + details)
                     raise RuntimeError('terminal_' + kind + ': Auth V2 thất bại; chưa vào game ('
-                                       + details + ')') from None
+                                        + details + ')') from None
+                finally:
+                    if permit is not None:
+                        proxy_client.release(permit, max(0, gate.retry_until - time.monotonic()))
                 if stop.is_set():
                     raise RuntimeError('Stopped')
                 gate.streak = 0

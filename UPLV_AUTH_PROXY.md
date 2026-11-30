@@ -1,0 +1,175 @@
+# Master-controlled auth proxy (staged, disabled by default)
+
+## Activation prerequisites
+
+1. Provider confirmed by the user: **https://app.kiotproxy.com/dashboards**.
+   Use only the official kiotproxy.com API below; never send keys to lookalikes.
+2. Existing **https://check.sp1s.shop** passes external TLS verification through
+   the web health check, but normal Python clients from the VPS and development
+   machine receive **Cloudflare 403 / error 1010**, including on health. This is
+   a blocker for the current Cloudflare path, not proof that Cloudflare settings
+   must change. A read-only direct-origin TLS probe to 160.236.192.49:443 using
+   check.sp1s.shop for SNI/Host and normal CA/hostname verification succeeds:
+   health 200 master JSON, anonymous proxy API 401 JSON. No firewall, DNS or
+   Cloudflare settings were changed. A narrowly scoped worker connection route
+   can use this existing HTTPS origin without a global DNS/socket override;
+   authenticated origin access from VPS and development is verified; reachability
+   from the deployed workers still needs testing.
+   Do not disguise clients or disable certificate verification. Legacy HTTP is
+   rejected for proxy credential delivery. The new worker routes proxy acquire/
+   release only over direct-origin HTTPS. Existing room/game URLs stay unchanged.
+
+   For the known legacy master URL, proxy control defaults to
+   `https://check.sp1s.shop` connecting to `160.236.192.49:443`. SNI, HTTP Host,
+   and CA/hostname verification remain `check.sp1s.shop`. No global resolver or
+   socket patch is used. Custom master URLs stay authoritative. Optional worker
+   overrides: `UPLV_AUTH_PROXY_MASTER_URL`, `UPLV_AUTH_PROXY_MASTER_ORIGIN_IP`
+   (set origin to an empty string to use the URL's normal DNS).
+3. Store a JSON array of provider keys in a master-only secret file (mode0600).
+   Never commit keys, return them in worker claims, or store them in app_settings.
+4. Master environment (not worker environment):
+
+   ```text
+   UPLV_AUTH_PROXY_ENABLED=1
+   UPLV_KIOTPROXY_CONFIRMED=kiotproxy.com
+   UPLV_KIOTPROXY_KEYS_FILE=/run/secrets/uplv-kiotproxy-keys.json
+   UPLV_AUTH_PROXY_STATE_FILE=/var/lib/checkpass-private/auth-proxy-state.json
+   UPLV_AUTH_PROXY_MAX_PARALLEL=4
+   ```
+
+5. Deploy compatible master/worker code with proxy disabled first. Drain old
+   room leases before activation: old already-issued claims do not retroactively
+   require proxy. Do not revoke active games or automatically reopen jobs.
+6. Preserve private broker state during restart. Missing/abandoned permits must
+   not be cleared automatically by timeout; first establish the owning auth is
+   stopped. Worker state directory/outbox must also remain durable.
+
+## Master key entry (SSH terminal, no web form)
+
+Run as the master service user on the VPS:
+
+```sh
+/opt/checkpass/.venv/bin/python -B /opt/checkpass/uplv_proxy_setup.py init
+/opt/checkpass/.venv/bin/python -B /opt/checkpass/uplv_proxy_setup.py status
+/opt/checkpass/.venv/bin/python -B /opt/checkpass/uplv_proxy_setup.py check-current
+```
+
+`init` prompts for the number of keys, then accepts each key with hidden input.
+Default storage is `~/.local/state/checkpass-auth-proxy/` (0700), keys file 0600.
+It refuses to overwrite existing keys or broker state, never changes the running
+service, and writes only a **disabled** environment-file template. `status` never
+calls the provider. `check-current` calls the official current endpoint only and
+outputs safe booleans/lifetime fields, not keys, passwords or endpoints. It does
+not allocate/rotate a proxy or test game login. No key is sent to workers.
+
+Do not enable simply by changing the template: all workers must first adopt the
+compatible release and old direct claims must drain. Live master installation
+must be performed only at an idle maintenance point. Never delete broker state
+or reopen stopped jobs to force activation.
+
+## Routing behavior
+
+- Master alone uses provider POST get-current/get-new with password auth mode;
+  provider calls occur outside the room coordinator lock. No key in query URLs.
+- Multiple auth flows may share one key/IP. Default4concurrent auth/key,
+  configurable1..16via UPLV_AUTH_PROXY_MAX_PARALLEL; two keys default8flows.
+  New auth starts on each key stay >=2.5s apart; this is not a120s/account wait.
+  Completed flows free capacity immediately, without waiting for IP rotation.
+  This is not42independent egress IPs. Existing4rooms/worker and worker-local
+  serialized auth remain unchanged.
+- Rotation happens on demand at >=120seconds, also respecting nextRequestAt,
+  and only after all permits are explicitly released. Once rotation is due,
+  the key temporarily stops new admission so active auth flows can drain.
+  Before that, keep reusing the same IP for new auth flows. Never rotate on rejection
+  or retry through another key within the same auth attempt.
+- Routes need >=100seconds remaining provider lifetime before auth admission.
+  A90second cooperative auth budget limits request starts; in-flight OS I/O may
+  finish later, so permits are not reclaimed by clock expiration.
+- The same SOCKS5 route is used for initial TCPlogin, OAuth/SSO, HTTPgrant and
+  optional web session. TCP/HTTP DNS uses SOCKS5remote DNS. Game/MSDK/profile
+  connections and master communication are not globally patched or proxied.
+- HTTPS verification, redirect rejection and no internal retries are preserved.
+  Proxy failure cannot silently fall back to a direct IP.
+- Existing429/403/server Retry-After gate state stays enforced. Owning worker
+  forwards remaining wait on permit release; broker retains it across rotation
+  so another worker using that key cannot clear it by changing IP.
+- No CAPTCHA/OTP handling or restriction bypass is added; existing denials stop
+  the auth flow. Proxy is not proof of corrected login or game progression.
+- Broker state includes credentials/permits and completed-request tombstones,
+  not provider keys. Secure/back up the entire file; do not expose it in UI/logs.
+  Tombstones intentionally persist to reject delayed acquire requests. Large
+  deployments need operator-reviewed compaction at a quiescent maintenance point.
+
+## Known staging limitations
+
+- No real provider key, billable allocation/rotation, Garena login, egress IP
+  continuity or before/after game-level verification has been exercised.
+- Provider identity and HTTPS health have been verified; authenticated API
+  forwarding and adoption by every worker remain activation prerequisites.
+- Empty/unavailable get-current fails closed; this staging implementation does
+  not auto-allocate a previously unused key or alter its provider whitelist.
+- Active permit lost with permanently destroyed worker storage blocks that key.
+  Explicit operator recovery is required; unsafe timed rotation is not added.
+- A worker restart during active auth keeps that permit pending for operator
+  recovery: the upstream cooldown may be unknown. Only uncertain acquisitions
+  that never started auth, and releases with a durably recorded wait, auto-flush.
+- Any broker state write/fsync failure latches the running broker unavailable;
+  no replay acknowledgment or further rotation occurs until operator recovery.
+- Restart/state paths need a single master owner; do not run two broker processes
+  against one key set. External/manual rotation of the same keys is unsupported.
+- Customized VPS master must receive narrow reviewed hunks in a separate safe
+  installation; do not overwrite it with repository master_server.py.
+- This feature does not fix master admission contention or TCP/session denials.
+
+## Read-only production inspection (2026-11-30)
+
+- 42 fresh workers, all `0.6.20-fixed-web10`, capacity 4; 168 running,
+  unexpired owned rooms, one open job. No job/lease/service changes were made.
+- nginx forwards `/` to master port 8761 without an Authorization override or
+  request-body/Authorization logging in the inspected site configuration.
+- Loopback proxy API probe: anonymous 401 JSON, shared-token authenticated
+  404 JSON (expected while the new endpoint code is not installed).
+- Public HTTPS Python probes: Cloudflare 403 before master authentication.
+  Thus neither authenticated HTTPS forwarding nor worker adoption is verified.
+- Direct-origin HTTPS probe from development: verified TLS and master health
+  200, anonymous API 401. Cloudflare configuration is not inherently required;
+  scoped origin routing is implemented in `uplv_control_tls.py`. The same code
+  from the VPS verifies health 200, anonymous API 401, authenticated API 404
+  (endpoint not installed). It is not yet activated on production workers.
+
+API reference: https://api.kiotproxy.com/v3/api-docs/public
+
+## Candidate validation
+
+- Worker candidate: `0.6.21-auth-proxy-staged`; isolated HEAD export plus only
+  reviewed feature files passes 368 offline tests and the runtime integrity check.
+- A narrow merge over freshly captured customized VPS master sources passes 24
+  broker/provider/coordinator tests on the VPS, with production source hashes
+  unchanged. Candidate lives in a separate staging directory, not the service.
+- No real provider call occurred: the two previously supplied keys could not be
+  recovered from locally retained user messages. Provision the master-only key
+  file securely before testing get-current; never paste keys into source/logs.
+- Additive helpers `uplv_auth_proxy.py`, `uplv_proxy_setup.py`, and
+  `uplv_proxy_install.py` are installed at `/opt/checkpass/` on the VPS. They do
+  not modify the running master. All six setup/permission/installer tests pass on
+  Linux. Master and both sibling service PIDs are unchanged. No key file exists.
+- The maintenance installer refuses installation while open jobs or owned rooms
+  exist. The customized master candidate remains staged at
+  `/home/sp1s/uplv-auth-proxy-stage-20261130`, not in the running service.
+- Release is prepared on a separate branch to avoid auto-deploying workers in
+  the middle of active rooms. No live worker rollout or proxy activation occurred.
+
+## Remaining activation checklist
+
+1. Enter keys using `uplv_proxy_setup.py init` over the existing authorized SSH
+   terminal; run `check-current` and verify password SOCKS5 and remaining lifetime.
+2. Arrange an idle maintenance point. Do not STOP/reopen production jobs or
+   change leases/deadlines solely to install the release. Master candidate source
+   hashes must still match the fresh capture. Sibling dependency guards must pass.
+3. Install the customized master compatibility patch with proxy disabled, then
+   roll out workers at a safe drain point; Dockerfile includes all new modules.
+4. Verify every worker version and HTTPS origin reachability. Provision private
+   durable state and attach the reviewed master environment configuration only
+   after old direct claims have drained; never delete unknown permits.
+5. Enable in a safe maintenance window; verify actual before/after game levels
+   independently of auth/token success. Until then UpLv is still direct auth.

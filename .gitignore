@@ -21,5 +21,9 @@ XUAT_CATALOG_SKIN_SALE.cmd
 
 # UpLv deploy payload and private runtime state
 uplv_state/
+kiotproxy-keys.json
+auth-proxy-state.json
+auth-proxy-state.json.tmp
+master-proxy.env.disabled
 uplv_runtime/**/_data/
 !uplv_runtime/pve_runtime/vendor/*.pyc

@@ -2821,6 +2821,8 @@ class MasterHandler(BaseHTTPRequestHandler):
                            '/api/admin/uplv/checkpass-mode': self.server.uplv.checkpass_mode_set,
                            '/api/uplv/claim': self.server.uplv.claim,
                            '/api/uplv/presence': self.server.uplv.presence,
+                           '/api/uplv/auth-proxy/acquire': self.server.uplv.auth_proxy_acquire,
+                           '/api/uplv/auth-proxy/release': self.server.uplv.auth_proxy_release,
                            '/api/uplv/replace': self.server.uplv.replace,
                            '/api/uplv/heartbeat': self.server.uplv.heartbeat,
                            '/api/uplv/report': self.server.uplv.report,

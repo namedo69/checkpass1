@@ -11,9 +11,10 @@ import urllib.parse
 import copy
 from uplv_account_pool import AccountPool
 from uplv_lock import CoordinatorLock
+from uplv_auth_proxy import AuthProxyBroker, AuthProxyCoordinator
 
 
-class UpLvCoordinator(AccountPool):
+class UpLvCoordinator(AuthProxyCoordinator, AccountPool):
     LEASE_SECONDS = 180
 
     def worker_snapshot(self):
@@ -73,6 +74,7 @@ class UpLvCoordinator(AccountPool):
         self.store = store
         self.lock = CoordinatorLock()
         self._dashboard_lock = threading.Lock()
+        self.auth_proxy = AuthProxyBroker.from_environment()
         self.clear_state = {'running': False, 'state': 'idle', 'message': ''}
         for sql in (
             "CREATE TABLE IF NOT EXISTS uplv_jobs (id TEXT PRIMARY KEY, created_at DOUBLE PRECISION NOT NULL, target INTEGER NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL)",
@@ -347,6 +349,8 @@ class UpLvCoordinator(AccountPool):
                 return {'ok': True, 'room': None, 'reason': 'paused'}
             if body.get('direct_game_protocol') != 1:
                 return {'ok': True, 'room': None, 'reason': 'worker_upgrade_required'}
+            if self.auth_proxy is not None and body.get('auth_proxy_protocol') != 1:
+                return {'ok': True, 'room': None, 'reason': 'worker_upgrade_required'}
             if self.auth_admission_blocked():
                 return {'ok': True, 'room': None, 'reason': 'auth_rate_limit_cooldown', 'retry_after': self.RATE_LIMIT_DELAY}
             if occupied >= (int(limit) if limit is not None else 10):
@@ -379,6 +383,7 @@ class UpLvCoordinator(AccountPool):
                     'pool_protocol': 1 if tasks else 0,
                     'mode': row[3], 'lease_token': token, 'lease_until': until}}
             response['room']['auth_waits'] = self.room_auth_waits(row[0], tasks)
+            response['room']['auth_proxy_required'] = self.auth_proxy is not None
             if request_id:
                 self.store.batch([{'sql': 'INSERT INTO uplv_claim_requests VALUES (?,?,?,?,?)', 'args': [request_id, satellite, row[0], token, json.dumps(response)]}])
             return response
