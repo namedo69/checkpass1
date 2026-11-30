@@ -44,7 +44,23 @@
    not be cleared automatically by timeout; first establish the owning auth is
    stopped. Worker state directory/outbox must also remain durable.
 
-## Master key entry (SSH terminal, no web form)
+## Master key entry (admin web form)
+
+The release includes a **Proxy xác thực — KiotProxy** card at `/admin/uplv`.
+After the matching master code is installed in safe maintenance, log in with an
+SP1S admin session over HTTPS, enter up to two keys in password fields and click
+**Lưu key trên master**. This is initial provisioning only, not an enable/rotate
+button. The API requires a same-origin HTTPS JSON POST and admin authorization,
+limits the body size, returns only counts/status, and never returns saved keys.
+Inputs are cleared after submission and never saved to browser storage. Existing
+keys or broker state cannot be overwritten from the web form. The private file
+is shared with the SSH fallback below. No provider API is called when saving.
+
+The web form is not live until both `master_server.py` routing and its helper/UI
+are installed. Updating HTML alone is not sufficient and must not advertise a
+working save button against the old master.
+
+### SSH fallback
 
 Run as the master service user on the VPS:
 
@@ -158,6 +174,11 @@ API reference: https://api.kiotproxy.com/v3/api-docs/public
   `/home/sp1s/uplv-auth-proxy-stage-20261130`, not in the running service.
 - Release is prepared on a separate branch to avoid auto-deploying workers in
   the middle of active rooms. No live worker rollout or proxy activation occurred.
+- Admin web-form candidate passes 382 offline tests (two POSIX-only tests are
+  skipped on Windows); all 14 admin/setup tests pass on the Linux VPS. Admin
+  JavaScript syntax is checked with Node. The VPS candidate includes only narrow
+  additions over its freshly captured customized HTML/master source; live files
+  and service PIDs are unchanged.
 
 ## Remaining activation checklist
 

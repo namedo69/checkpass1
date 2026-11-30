@@ -103,6 +103,20 @@ tbody tr:hover{background:#f8fafc}
 <header class="navbar"><div class="nav"><div class="brand"><div class="brand-icon"><i class="fa-solid fa-satellite-dish"></i></div><div><div class="brand-name">UPLV ADMINISTRATION</div><div class="brand-sub">CHECK.SP1S.SHOP &middot; STANDALONE CLUSTER</div></div></div><button class="btn btn-light" onclick="location.href='/admin'"><i class="fa-solid fa-arrow-left"></i> Về Quản Trị Chung</button></div></header>
 
 <main class="container">
+  <section class="card limits-card" aria-labelledby="authProxyTitle">
+    <div class="card-head"><div><h2 id="authProxyTitle" class="card-title">Proxy xác thực — KiotProxy</h2><p class="card-sub">Key chỉ lưu riêng trên master. Lưu key không bật proxy, không đổi IP và không restart phòng.</p></div><button class="btn btn-light" onclick="loadAuthProxy()">Tải trạng thái</button></div>
+    <div class="card-body">
+      <p id="authProxyStatus" role="status" aria-live="polite">Đăng nhập admin để xem cấu hình proxy.</p>
+      <form id="authProxyForm" autocomplete="off" onsubmit="saveAuthProxy(event)">
+        <div id="authProxyKeyFields">
+          <div class="field"><label for="authProxyKey1">KiotProxy key 1</label><input id="authProxyKey1" name="proxy-key-1" class="input" type="password" autocomplete="new-password" spellcheck="false" maxlength="129" required></div>
+          <div class="field"><label for="authProxyKey2">KiotProxy key 2 (tùy chọn)</label><input id="authProxyKey2" name="proxy-key-2" class="input" type="password" autocomplete="new-password" spellcheck="false" maxlength="129"></div>
+        </div>
+        <div class="actions"><button id="saveAuthProxyBtn" class="btn btn-primary" type="submit" disabled>Lưu key trên master</button><span id="authProxyFeedback" role="status" aria-live="polite"></span></div>
+      </form>
+      <p class="limit-help" style="margin-top:12px">Key đã lưu không hiển thị lại. Không tự ghi đè key/state cũ. Mặc định 4 lượt auth đồng thời/key; 120 giây là chu kỳ xét đổi IP, không phải thời gian chờ mỗi acc. Bật proxy cần hoàn tất triển khai master/worker tương thích.</p>
+    </div>
+  </section>
   <section class="card limits-card" aria-labelledby="limitsTitle">
     <div class="card-head"><div><h2 id="limitsTitle" class="card-title"><i class="fa-solid fa-sliders" style="color:var(--blue)" aria-hidden="true"></i> Hạn mức đơn UpLv</h2><p class="card-sub">Quản lý số tài khoản và số đơn khách hàng có thể gửi vào hệ thống.</p></div><a class="btn btn-light" href="/uplv"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Trang khách hàng</a></div>
     <div class="card-body">
@@ -319,7 +333,29 @@ async function api(path,body=null){
 }
 
 async function bootAdmin(){
-  try{const s=await api('/api/session');if(s.is_admin!==true)throw new Error('Cần tài khoản admin SP1S');adminAuthenticated=true;refresh();pollTimer=setInterval(()=>{if(!document.hidden)refresh();},5000);}catch(e){$('adminSessionStatus').textContent=e.message;}
+  try{const s=await api('/api/session');if(s.is_admin!==true)throw new Error('Cần tài khoản admin SP1S');adminAuthenticated=true;loadAuthProxy();refresh();pollTimer=setInterval(()=>{if(!document.hidden)refresh();},5000);}catch(e){$('adminSessionStatus').textContent=e.message;}
+}
+
+async function loadAuthProxy(){
+  const button=$('saveAuthProxyBtn');button.disabled=true;
+  if(!adminAuthenticated)return;
+  if(location.protocol!=='https:'){$('authProxyStatus').textContent='Vui lòng mở trang bằng HTTPS để nhập key.';return;}
+  try{const d=await api('/api/admin/uplv/auth-proxy');
+    $('authProxyStatus').textContent=`Đã lưu ${d.configured_keys} key · Proxy ${d.enabled?'đang bật':'chưa bật'}${d.state_present?' · Có state cần bảo toàn':''}`;
+    button.disabled=!d.can_save;
+  }catch(e){$('authProxyStatus').textContent='Chức năng nhập key chưa khả dụng trên master hiện tại.';}
+}
+async function saveAuthProxy(event){
+  event.preventDefault();
+  if(!adminAuthenticated||location.protocol!=='https:')return;
+  const inputs=Array.from($('authProxyKeyFields').querySelectorAll('input'));
+  const keys=inputs.map(el=>el.value.trim()).filter(Boolean);
+  inputs.forEach(el=>el.value='');
+  if(!keys.length)return;
+  $('saveAuthProxyBtn').disabled=true;$('authProxyFeedback').textContent='Đang lưu…';
+  try{await api('/api/admin/uplv/auth-proxy',{keys});$('authProxyFeedback').textContent='Đã lưu riêng trên master. Proxy chưa tự bật.';}
+  catch(e){$('authProxyFeedback').textContent=e.message;}
+  finally{keys.fill('');await loadAuthProxy();}
 }
 
 async function savePoolLimit(){

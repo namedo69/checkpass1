@@ -2502,6 +2502,10 @@ class MasterHandler(BaseHTTPRequestHandler):
                 serve_script(self)
                 return
             path = self._clean_path()
+            if path == '/api/admin/uplv/auth-proxy':
+                from uplv_proxy_admin import handle
+                handle(self)
+                return
             if path == '/uplv':
                 if self._session_auth() is None:
                     self._redirect('/auth/login')
@@ -2761,6 +2765,10 @@ class MasterHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         try:
+            if self._clean_path() == '/api/admin/uplv/auth-proxy':
+                from uplv_proxy_admin import handle
+                handle(self, save=True)
+                return
             # Cookie-authenticated mutations require a same-origin JSON request.
             if self._extract_session() and self._clean_path() != "/api/verify":
                 origin = self.headers.get("Origin", "")

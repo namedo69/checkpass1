@@ -18,7 +18,8 @@ import urllib.request
 
 SERVICE = 'checkpass-master.service'
 SIBLINGS = ('checkpass-satellite.service', 'checkpass-satellite-vvip.service')
-FILES = {'master_server.py', 'uplv_coordinator.py', 'uplv_auth_proxy.py'}
+FILES = {'master_server.py', 'uplv_coordinator.py', 'uplv_auth_proxy.py',
+         'uplv_proxy_setup.py', 'uplv_proxy_admin.py', 'uplv_admin.html'}
 
 
 def show(service, field):
@@ -51,7 +52,8 @@ def check_sources(root, stage, manifest):
         data = (stage/name).read_bytes()
         if hashlib.sha256(data).hexdigest() != record['after']:
             raise RuntimeError('Staged candidate changed')
-        compile(data, name, 'exec')
+        if name.endswith('.py'):
+            compile(data, name, 'exec')
 
 
 def main(argv=None):
