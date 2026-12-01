@@ -90,7 +90,7 @@ class KientuongGrantTests(unittest.TestCase):
         self.assertEqual(auth.code_grant(session, params)[0], 0)
         session.request.assert_not_called()
 
-    def bridge(self, oauth, grant=None, callback_status=200, player=None):
+    def bridge(self, oauth, grant=None, callback_status=200, player=None, login=None):
         replies = [response({'sso_session': {'login': True}}), response(oauth)]
         if grant is not None:
             replies.append(response(grant))
@@ -98,11 +98,38 @@ class KientuongGrantTests(unittest.TestCase):
         if callback and auth.valid_code_callback(callback):
             replies.append(response({}, callback_status))
         session = self.session(replies)
+        session._credential_login = Mock(return_value=login or {"ok": False, "status": 403})
         session.api_result = Mock(return_value=player or {'ok': True, 'body': {'player': {'level': 5}}})
         with patch.object(api, 'WebSession', return_value=session), \
                 patch.object(api, 'fetch_latest_lien_quan_login', return_value={}), patch.object(api.time, 'sleep'):
-            result = api.legacy_account_sso_probe('SYNTHETIC-SSO', 9999999999, 1)
+            result = api.legacy_account_sso_probe('SYNTHETIC-SSO', 9999999999, 1,
+                **({'account': 'synthetic', 'password': 'unused'} if login is not None else {}))
         return result, session
+
+    def test_require_grant_without_oauth_login_is_resolved_in_same_session(self):
+        result, session = self.bridge({'error': 'error_require_grant'},
+            {'redirect_uri': auth.CALLBACK + '?code=x'}, login={'ok': True, 'status': 200})
+        chain = result['account_to_kientuong_oauth']
+        self.assertTrue(chain['credential_login_called'])
+        self.assertTrue(chain['oauth_login_completed'])
+        self.assertTrue(chain['grant_attempted'])
+        self.assertTrue(api.kientuong_player_has_level(chain['player_api']))
+        session._credential_login.assert_called_once_with(
+            'auth.garena.com', '100054', 'synthetic', 'unused', auth.CALLBACK)
+
+    def test_missing_oauth_login_denial_does_not_send_grant(self):
+        result, session = self.bridge({'error': 'error_require_grant'},
+            login={'ok': False, 'status': 403, 'error': 'error_captcha'})
+        chain = result['account_to_kientuong_oauth']
+        self.assertTrue(chain['terminal_authorization'])
+        self.assertFalse(chain.get('grant_attempted', False))
+        self.assertEqual(session.request.call_count, 2)
+
+    def test_oauth_denial_does_not_trigger_credential_login(self):
+        result, session = self.bridge({'error': 'error_access_denied'},
+            login={'ok': True, 'status': 200})
+        session._credential_login.assert_not_called()
+        self.assertTrue(result['account_to_kientuong_oauth']['terminal_authorization'])
 
     def test_bridge_grants_and_reads_in_same_session(self):
         result, session = self.bridge({'sso_session': {'login': True}, 'error': 'error_require_grant'},
@@ -130,7 +157,7 @@ class KientuongGrantTests(unittest.TestCase):
             self.assertEqual(chain['no_character_responses'], 0)
             self.assertTrue(auth.terminal_authorization(chain))
 
-    def test_blocked_or_unconfirmed_results_keep_requested_export_tag(self):
+    def test_blocked_or_unconfirmed_results_remain_pending(self):
         for player in ({'ok': False, 'status': 403}, {'ok': False, 'status': 429},
                        {'ok': False, 'status': 422, 'body': {}},
                        {'ok': True, 'status': 200, 'body': {}},
@@ -141,7 +168,8 @@ class KientuongGrantTests(unittest.TestCase):
             with patch.object(api, 'run_api_tests', return_value={'tcp': {'ok': True},
                          'apis': {'kientuong_player': player}}), contextlib.redirect_stdout(io.StringIO()):
                 row = api.batch_check_one(api.BatchAccount(1, 'synthetic', 'unused'), None, 1, gate, stop)
-            self.assertEqual((row['status'], row['result_type'], row['level']), ('OK', 'Lỗi CTNV', ''))
+            self.assertEqual((row['status'], row['result_type'], row['level']),
+                             ('CHƯA THỂ CHECK', 'Chưa thể check', ''))
 
     def test_valid_level_stays_numeric(self):
         self.assertTrue(api.kientuong_player_has_level({'ok': True, 'body': {'player': {'level': 5}}}))

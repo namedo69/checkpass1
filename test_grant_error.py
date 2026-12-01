@@ -29,6 +29,6 @@ class GrantErrorTests(unittest.TestCase):
                     self.assertEqual(count, 1)
                     self.assertEqual(row['status'], 'OK')
                     self.assertEqual(row['result_type'], 'Lỗi CTNV')
-                    self.assertEqual(row['player_status'], 'Lỗi CTNV (error_require_grant)')
+                    self.assertEqual(row['player_status'], 'Lỗi CTNV')
                     self.assertNotEqual(row['level'].casefold(), 'ctnv')
 

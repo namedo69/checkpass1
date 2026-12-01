@@ -286,6 +286,17 @@ def api_failure_text(result: Any, fallback: str) -> str:
     return fallback
 
 
+def kientuong_player_level(player: Any) -> str:
+    """Read either documented-in-artifact level field without inventing Lv0."""
+    if not isinstance(player, dict):
+        return ""
+    for key in ("level", "role_level"):
+        level = player.get(key)
+        if not isinstance(level, bool) and str(level).isdigit() and 1 <= int(level) <= 30:
+            return str(int(level))
+    return ""
+
+
 def kientuong_player_has_level(result: Any) -> bool:
     """Only complete player data may stop the bounded Kien Tuong retries."""
 
@@ -298,8 +309,7 @@ def kientuong_player_has_level(result: Any) -> bool:
     player = payload.get("player") if isinstance(payload, dict) else None
     if not isinstance(player, dict) or not player:
         return False
-    level = player.get("level")
-    return not isinstance(level, bool) and str(level).isdigit() and 1 <= int(level) <= 30
+    return bool(kientuong_player_level(player))
 
 
 def kientuong_no_character_response(result: Any) -> bool:
@@ -726,8 +736,9 @@ class WebSession:
             }, ensure_login)
 
         logged_in = bool((init.get("sso_session") or {}).get("login"))
+        callback_url = str(init.get("redirect_uri") or "")
         login_result: dict[str, Any] | None = None
-        if not logged_in and not ensure_login:
+        if not callback_url and not logged_in and not ensure_login:
             login_result = self._credential_login(
                 "auth.garena.com",
                 str(params["client_id"]),
@@ -741,18 +752,20 @@ class WebSession:
         elif logged_in:
             ensure_login = True
 
-        status, _, _, body = code_grant(self, params)
-        if status != 200 or not isinstance(body, dict) or body.get("error") or not body.get("redirect_uri"):
-            return ({
-                "ok": False,
-                "stage": "oauth_grant",
-                "terminal_authorization": True,
-                "status": status,
-                "error": safe_error(body, "invalid_grant_response"),
-                "elapsed_ms": round((time.monotonic() - started) * 1000),
-            }, ensure_login)
-
-        callback_url = str(body["redirect_uri"])
+        # An existing authorization code is already the grant result. Do not
+        # discard it or request consent again; validate it before any request.
+        if not callback_url:
+            status, _, _, body = code_grant(self, params)
+            if status != 200 or not isinstance(body, dict) or body.get("error") or not body.get("redirect_uri"):
+                return ({
+                    "ok": False,
+                    "stage": "oauth_grant",
+                    "terminal_authorization": True,
+                    "status": status,
+                    "error": safe_error(body, "invalid_grant_response"),
+                    "elapsed_ms": round((time.monotonic() - started) * 1000),
+                }, ensure_login)
+            callback_url = str(body["redirect_uri"])
         if not valid_code_callback(callback_url):
             return ({
                 "ok": False,
@@ -1001,7 +1014,8 @@ def web_account_center_login(
     return result
 
 
-def legacy_account_sso_probe(sso_key: str, sso_expiry: int, timeout: float) -> dict[str, Any]:
+def legacy_account_sso_probe(sso_key: str, sso_expiry: int, timeout: float,
+                             *, account: str = "", password: str = "") -> dict[str, Any]:
     """Test the only plausible TCP-to-web bridge without putting secrets in a URL."""
 
     started = time.monotonic()
@@ -1111,7 +1125,25 @@ def legacy_account_sso_probe(sso_key: str, sso_expiry: int, timeout: float) -> d
                 if not init_allowed:
                     callback_url = ""
                     oauth_result["terminal_authorization"] = True
-                if init_allowed and oauth_result["sso_session_login"] and not callback_url:
+                # Account Center cookies do not prove an auth.garena.com
+                # session. Resolve missing OAuth login in this SAME account's
+                # session before consuming the single explicit code grant.
+                if (init_allowed and not callback_url and not oauth_result["sso_session_login"]
+                        and account and password):
+                    oauth_result["credential_login_called"] = True
+                    login = session._credential_login(
+                        "auth.garena.com", "100054", account, password,
+                        oauth_params["redirect_uri"],
+                    )
+                    oauth_result["credential_login_status"] = login.get("status", 0)
+                    if not login.get("ok"):
+                        oauth_result.update(terminal_authorization=True,
+                                            error=safe_error(login, "oauth_login_failed"))
+                        result["account_to_kientuong_oauth"] = oauth_result
+                        return result
+                    oauth_result["oauth_login_completed"] = True
+                if (init_allowed and not callback_url and
+                        (oauth_result["sso_session_login"] or oauth_result.get("oauth_login_completed"))):
                     oauth_result["grant_attempted"] = True
                     grant_status, _, _, grant_body = code_grant(session, oauth_params)
                     oauth_result["grant_status"] = grant_status
@@ -1360,7 +1392,8 @@ def run_api_tests(tcp_module: Any, account: str, password: str, timeout: float,
     oauth_chain: dict[str, Any] = {}
     if tcp_ok and sso is not None:
         try:
-            probe = legacy_account_sso_probe(str(sso.sso_key), int(sso.expiry_time), timeout)
+            probe = legacy_account_sso_probe(str(sso.sso_key), int(sso.expiry_time), timeout,
+                                             account=account, password=password)
         except Exception as exc:
             probe = {
                 "ok": False,
@@ -1634,7 +1667,7 @@ def format_user_output(result: dict[str, Any]) -> str:
         fields.extend(
             [
                 ("Tên Kiện Tướng", kientuong_player.get("name"), "không có"),
-                ("Cấp độ", kientuong_player.get("level"), "không có"),
+                ("Cấp độ", kientuong_player_level(kientuong_player), "không có"),
                 ("Ngày tạo nhân vật", format_register_time(kientuong_player.get("registerTime")), "không rõ"),
                 (
                     "Trạng thái Kiện Tướng",
@@ -1709,6 +1742,7 @@ BATCH_FIELDNAMES = [
     "last_tcp_rejection_stage", "last_tcp_rejection_result",
     "login_rejection_confirmations",
     "check_attempts", "tcp_login_ok", "sso_ok", "sso_rejection_command", "sso_rejection_result",
+    "kientuong_failure_stage", "kientuong_http_status", "kientuong_failure_reason",
 ]
 BATCH_BAN_FIELDNAMES = ["banTime", "unbanTime"]
 
@@ -1803,6 +1837,56 @@ def batch_required_missing(result: Any) -> list[str]:
     # Probe player chua co level nhung da co body chua player rỗng -> can kiem tra lai level
     # Chi yeu cau Kien Tuong khi chua co ket luan
     return [REQUIRED_KIENTUONG_LABEL]
+
+
+def kientuong_failure_diagnostics(result: Any) -> dict[str, str]:
+    """Fixed labels/numeric status only: never copy server text or URLs."""
+    if not isinstance(result, dict) or not batch_required_missing(result):
+        return {}
+    probe = result.get("tcp_to_web_probe") or {}
+    chain = probe.get("account_to_kientuong_oauth") or {}
+    auth = (result.get("web_auth") or {}).get("kientuong") or {}
+    player = (result.get("apis") or {}).get("kientuong_player") or chain.get("player_api") or {}
+    candidates = [("PLAYER", player, "status")]
+    if chain:
+        if chain.get("callback_received"):
+            candidates.append(("CALLBACK", chain, "callback_status"))
+        if chain.get("grant_attempted"):
+            candidates.append(("GRANT", chain, "grant_status"))
+        if chain.get("credential_login_called"):
+            candidates.append(("OAUTH_LOGIN", chain, "credential_login_status"))
+        candidates.append(("OAUTH_INIT", chain, "status"))
+    if auth:
+        stage = {"oauth_init": "OAUTH_INIT", "oauth_grant": "GRANT",
+                 "callback": "CALLBACK", "callback_validation": "CALLBACK",
+                 "prelogin": "OAUTH_PRELOGIN", "login": "OAUTH_LOGIN"}.get(auth.get("stage"), "OAUTH")
+        candidates.append((stage, auth, "status"))
+    candidates.append(("SSO_BRIDGE", probe, "status"))
+    for stage, item, status_key in candidates:
+        status = item.get(status_key)
+        body = item.get("body") if isinstance(item.get("body"), dict) else {}
+        error = item.get("error") or item.get("grant_error") or body.get("error")
+        reason = ""
+        if error in ("sso_bridge_transport_failed", "kientuong_transport_failed"):
+            reason = "TRANSPORT"
+        elif status == 429 or error == "error_too_many_requests":
+            reason = "RATE_LIMIT"
+        elif error in ("error_require_grant", "require_grant"):
+            reason = "REQUIRE_GRANT"
+        elif status in (401, 403) or error in ("error_access_denied", "access_denied"):
+            reason = "AUTH_DENIED"
+        elif error in ("error_captcha", "error_security", "error_otp"):
+            reason = "CHALLENGE"
+        elif isinstance(status, int) and not isinstance(status, bool) and 400 <= status <= 599:
+            reason = "HTTP_ERROR"
+        elif stage == "PLAYER" and (item.get("ok") or status == 200):
+            reason = "INCOMPLETE_PLAYER"
+        if reason:
+            return {"kientuong_failure_stage": stage,
+                    "kientuong_http_status": str(status) if type(status) is int and 100 <= status <= 599 else "",
+                    "kientuong_failure_reason": reason}
+    return {"kientuong_failure_stage": "UNKNOWN", "kientuong_http_status": "",
+            "kientuong_failure_reason": "UNCONFIRMED"}
 
 
 def parse_credentials_text(text: str) -> list[BatchAccount]:
@@ -2011,7 +2095,9 @@ def batch_check_one(
             else {}
         )
         player_source = kientuong_api
-        if not player_source.get("ok") and probe_player.get("ok"):
+        if (not kientuong_player_has_level(player_source)
+                and kientuong_player_has_level(probe_player)) or (
+                not player_source.get("ok") and probe_player.get("ok")):
             player_source = probe_player
         kientuong_body = (
             player_source.get("body") if isinstance(player_source.get("body"), dict) else {}
@@ -2076,7 +2162,7 @@ def batch_check_one(
         row["name"] = str(player.get("name") or "")
         row["registerTime"] = str(player.get("registerTime") or "")
         row["registerDate"] = format_register_time(player.get("registerTime"))
-        row["level"] = str(player.get("level") or "")
+        row["level"] = kientuong_player_level(player)
         row["player_status"] = (
             "Bị khóa" if bool(player.get("banInfo")) else "Bình thường"
         ) if player else ""
@@ -2091,7 +2177,8 @@ def batch_check_one(
 
         kientuong_ok = bool(kientuong_api.get("ok") or probe_player.get("ok"))
         kientuong_auth = web_auth.get("kientuong") or {}
-        grant_required = kientuong_requires_grant(result)
+        player_complete = kientuong_player_has_level(player_source)
+        grant_required = kientuong_requires_grant(result) and not player_complete
         no_character_confirmed = bool(kientuong_auth.get("no_character_confirmed")) and not grant_required
         if grant_required:
             row["result_type"] = "Lỗi CTNV"
@@ -2119,7 +2206,7 @@ def batch_check_one(
         # may become FAIL; all other uncertain failures remain retryable.
         tcp_ok = bool(tcp_info.get("ok"))
         row["status"] = "OK" if tcp_ok else "CHƯA THỂ CHECK"
-        if grant_required or terminal_authorization(result):
+        if not player_complete and (grant_required or terminal_authorization(result)):
             row["status"] = "CHƯA THỂ CHECK"
             row["result_type"] = "Chưa thể check"
             row["player_status"] = "Chưa thể check (phiên/quyền bị từ chối)"
@@ -2173,16 +2260,26 @@ def batch_check_one(
         row["error"] = "; ".join(
             dict.fromkeys(e for e in errors if e and e != "None")
         )[:300]
-        # Operator's export convention: an authenticated account whose new
-        # Kiện Tướng session is inconclusive remains OK / Lỗi CTNV. This is
-        # NOT evidence of a missing role; never invent a level or Ctnv value.
-        if not login_rejected and (tcp_ok or grant_required) and not (
-            kientuong_player_has_level(player_source) or no_character_confirmed
-        ):
+        # Preserve the legacy grant-error bucket ONLY for explicit unresolved
+        # require-grant evidence. Network/429/empty player responses stay pending
+        # so the master can allocate a bounded retry to another satellite.
+        if not login_rejected and grant_required:
             row["status"] = "OK"
             row["result_type"] = "Lỗi CTNV"
             row["player_status"] = "Lỗi CTNV"
             row["level"] = ""
+        if row["status"] == "CHƯA THỂ CHECK":
+            diagnostics = kientuong_failure_diagnostics(result)
+            row.update(diagnostics)
+            if row["player_status"] == "Chưa thể check (phiên/quyền bị từ chối)":
+                reason = diagnostics.get("kientuong_failure_reason")
+                label = {"TRANSPORT": "lỗi kết nối Kiện Tướng",
+                         "RATE_LIMIT": "bị giới hạn truy cập",
+                         "INCOMPLETE_PLAYER": "API chưa trả đủ dữ liệu nhân vật",
+                         "HTTP_ERROR": "API Kiện Tướng lỗi",
+                         "CHALLENGE": "cần xác minh bảo mật",
+                         "AUTH_DENIED": "phiên/quyền bị từ chối"}.get(reason, "chưa xác nhận phiên Kiện Tướng")
+                row["player_status"] = f"Chưa thể check ({label})"
     row["elapsed_ms"] = str(round((time.monotonic() - started) * 1000))
     diagnostic_tcp = (result or {}).get("tcp") or {}
     row.update(check_attempts=str(attempt_count), tcp_login_ok="1" if diagnostic_tcp.get("ok") else "0",
@@ -2429,15 +2526,23 @@ tr.ok .badge{background:#1a7f37;color:#fff}tr.fail .badge{background:#da3633;col
 const token=__TOKEN__;
 const $=id=>document.getElementById(id);
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function playerStatusText(r){
+ const text=String(r.player_status||'');
+ if(r.status!=='CHƯA THỂ CHECK'||!r.kientuong_failure_reason)return text;
+ const reason={TRANSPORT:'Lỗi kết nối',RATE_LIMIT:'Giới hạn truy cập',REQUIRE_GRANT:'Chưa cấp quyền',AUTH_DENIED:'Từ chối phiên/quyền',CHALLENGE:'Cần xác minh',HTTP_ERROR:'API lỗi',INCOMPLETE_PLAYER:'Thiếu dữ liệu nhân vật',UNCONFIRMED:'Chưa xác định'}[r.kientuong_failure_reason]||'Chưa xác định';
+ const stage={PLAYER:'Đọc nhân vật',CALLBACK:'Callback',GRANT:'Cấp quyền',OAUTH_LOGIN:'Đăng nhập OAuth',OAUTH_PRELOGIN:'Khởi tạo đăng nhập',OAUTH_INIT:'Khởi tạo OAuth',OAUTH:'OAuth',SSO_BRIDGE:'SSO sang web',UNKNOWN:'Chưa rõ bước'}[r.kientuong_failure_stage]||'Chưa rõ bước';
+ const status=/^[1-5]\d{2}$/.test(String(r.kientuong_http_status||''))?' · HTTP '+r.kientuong_http_status:'';
+ return reason+' · '+stage+status;
+}
 async function postJson(url,body){try{const r=await fetch(url,{method:'POST',cache:'no-store',credentials:'same-origin',headers:{'Content-Type':'application/json','X-API-Test-Token':token},body:JSON.stringify(body)});return await r.json();}catch(e){return{ok:false,error:'Lỗi localhost: '+e}}}
 async function getState(){const r=await fetch('/api/batch/state',{cache:'no-store',credentials:'same-origin',headers:{'X-API-Test-Token':token}});return r.json();}
  let pollTimer=null,rendered=0,lastRows=[],batchFileText='',batchFileName='',selectedHistoryRunId=null;
 function setStatus(t,bad){const el=$('batchStatus');el.textContent=t;el.className=bad?'bad':'';}
 function formatDuration(ms){const total=Math.max(0,Math.round((Number(ms)||0)/1000)),h=Math.floor(total/3600),m=Math.floor((total%3600)/60),s=total%60;return(h?h+' giờ ':'')+String(m).padStart(2,'0')+' phút '+String(s).padStart(2,'0')+' giây';}
 function updateTiming(s){const elapsed=Number(s.elapsed_ms)||0,done=s.rows.length,total=Number(s.total)||0;let text='Thời gian: '+formatDuration(elapsed);if(s.running&&done>0&&total>done){const eta=Math.max(0,Math.round(elapsed/done*(total-done)));text+=' · Ước còn '+formatDuration(eta);}else if(!s.running&&done){text+=' · Đã hoàn tất';}$('batchTiming').textContent=text;}
-function renderRows(rows){const tb=$('batchBody');for(let i=rendered;i<rows.length;i++){const r=rows[i],tr=document.createElement('tr');tr.className=r.status==='OK'?'ok':(r.status==='CHƯA THỂ CHECK'?'uncheckable':'fail');const badge='<span class="badge">'+esc(r.status)+'</span>';tr.innerHTML='<td>'+esc(r.stt)+'</td><td>'+esc(r.account)+'</td><td>'+badge+'</td><td>'+[r.uid,r.name,r.level,String(r.registerDate||'').split(' ')[0],r.player_status,r.elapsed_ms].map(esc).join('</td><td>')+'</td>';tb.appendChild(tr);}rendered=rows.length;lastRows=rows;}
+function renderRows(rows){const tb=$('batchBody');for(let i=rendered;i<rows.length;i++){const r=rows[i],tr=document.createElement('tr');tr.className=r.status==='OK'?'ok':(r.status==='CHƯA THỂ CHECK'?'uncheckable':'fail');const badge='<span class="badge">'+esc(r.status)+'</span>';tr.innerHTML='<td>'+esc(r.stt)+'</td><td>'+esc(r.account)+'</td><td>'+badge+'</td><td>'+[r.uid,r.name,r.level,String(r.registerDate||'').split(' ')[0],playerStatusText(r),r.elapsed_ms].map(esc).join('</td><td>')+'</td>';tb.appendChild(tr);}rendered=rows.length;lastRows=rows;}
 async function poll(){try{const s=await getState();if(!s||!s.ok)return;renderRows(s.rows);updateTiming(s);const done=s.rows.length;setStatus(s.running?('Đang chạy: '+done+'/'+s.total+'...'):('Xong: '+done+'/'+s.total+(s.stopped?' (đã dừng sớm)':'')),false);if(s.rows.length) $('exportXlsxBtn').disabled=false;if(!s.running){if(pollTimer){clearInterval(pollTimer);pollTimer=null;}$('batchStart').disabled=false;}}catch(e){}}
-function renderSplitTable(tbodyId,rows){const tb=$(tbodyId);tb.innerHTML='';rows.forEach(r=>{const tr=document.createElement('tr');tr.className=r.status==='OK'?'ok':(r.status==='CHƯA THỂ CHECK'?'uncheckable':'fail');const badge='<span class="badge">'+esc(r.status)+'</span>';tr.innerHTML='<td>'+esc(r.stt)+'</td><td>'+esc(r.account)+'</td><td>'+badge+'</td><td>'+[r.uid,r.name,r.level,String(r.registerDate||'').split(' ')[0],r.player_status,r.elapsed_ms].map(esc).join('</td><td>')+'</td>';tb.appendChild(tr);});}
+function renderSplitTable(tbodyId,rows){const tb=$(tbodyId);tb.innerHTML='';rows.forEach(r=>{const tr=document.createElement('tr');tr.className=r.status==='OK'?'ok':(r.status==='CHƯA THỂ CHECK'?'uncheckable':'fail');const badge='<span class="badge">'+esc(r.status)+'</span>';tr.innerHTML='<td>'+esc(r.stt)+'</td><td>'+esc(r.account)+'</td><td>'+badge+'</td><td>'+[r.uid,r.name,r.level,String(r.registerDate||'').split(' ')[0],playerStatusText(r),r.elapsed_ms].map(esc).join('</td><td>')+'</td>';tb.appendChild(tr);});}
 $('splitBtn').addEventListener('click',()=>{
  if(!lastRows.length){setStatus('Chưa có kết quả batch để chia lọc',true);return;}
  const lv=parseInt($('requiredLevel').value,10)||12;
