@@ -2011,6 +2011,21 @@ def kientuong_requires_grant(result: Any) -> bool:
     )
 
 
+def kientuong_tcp141_ctnv_error(result: Any) -> bool:
+    """Final user-selected error bucket, not proof of a missing character."""
+    if not isinstance(result, dict):
+        return False
+    tcp = result.get("tcp") or {}
+    return bool(
+        tcp.get("ok")
+        and tcp.get("auth_flow") == "tcp439"
+        and not tcp.get("tcp_oauth_ok")
+        and tcp.get("tcp_oauth_rejection_result") == 141
+        and not batch_rate_limit_suspected(result)
+    )
+
+
+
 def batch_required_missing(result: Any) -> list[str]:
     """Chi can Kien Tuong - Ctnv hoac co level moi la du."""
 
@@ -2202,7 +2217,9 @@ def batch_check_one(
             attempt_error = ""
             missing = batch_required_missing(current_result)
             # Do not rotate account sessions after authorization denial.
-            if kientuong_requires_grant(current_result) or terminal_authorization(current_result):
+            if (kientuong_tcp141_ctnv_error(current_result)
+                    or kientuong_requires_grant(current_result)
+                    or terminal_authorization(current_result)):
                 rate_limit_suspected = batch_rate_limit_suspected(current_result)
                 break
             rate_limit_suspected = batch_rate_limit_suspected(current_result)
@@ -2387,6 +2404,7 @@ def batch_check_one(
         kientuong_auth = web_auth.get("kientuong") or {}
         player_complete = kientuong_player_has_level(player_source)
         grant_required = kientuong_requires_grant(result) and not player_complete
+        tcp141_ctnv_error = kientuong_tcp141_ctnv_error(result) and not player_complete
         no_character_confirmed = bool(kientuong_auth.get("no_character_confirmed")) and not grant_required
         if grant_required:
             row["result_type"] = "Lỗi CTNV"
@@ -2468,10 +2486,10 @@ def batch_check_one(
         row["error"] = "; ".join(
             dict.fromkeys(e for e in errors if e and e != "None")
         )[:300]
-        # Preserve the legacy grant-error bucket ONLY for explicit unresolved
-        # require-grant evidence. Network/429/empty player responses stay pending
-        # so the master can allocate a bounded retry to another satellite.
-        if not login_rejected and grant_required:
+        # Explicit require-grant and the user-selected TCP 439/result 141 are
+        # final error buckets. Network/429/other refusals stay pending so the
+        # master can allocate a bounded retry to another satellite.
+        if not login_rejected and (grant_required or tcp141_ctnv_error):
             row["status"] = "OK"
             row["result_type"] = "Lỗi CTNV"
             row["player_status"] = "Lỗi CTNV"

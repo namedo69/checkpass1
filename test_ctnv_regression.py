@@ -61,6 +61,15 @@ class CtnvRegressionTests(unittest.TestCase):
                          ('OK', '20', 'Bình thường'))
         self.assertEqual(row['result_type'], '')
 
+    def test_complete_player_wins_over_stale_tcp141(self):
+        row, count = self.check({
+            'tcp': {'ok': True, 'auth_flow': 'tcp439', 'tcp_oauth_rejection_result': 141},
+            'apis': {'kientuong_player': {'ok': True, 'body': {'player': {'level': 20}}}},
+        })
+        self.assertEqual(count, 1)
+        self.assertEqual((row['status'], row['result_type'], row['level'], row['player_status']),
+                         ('OK', '', '20', 'Bình thường'))
+
     def test_network_and_incomplete_player_are_not_final_ctnv(self):
         for player in ({'ok': False, 'status': 0, 'error': 'timeout'},
                        {'ok': False, 'status': 503}, {'ok': False, 'status': 429},

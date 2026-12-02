@@ -303,6 +303,43 @@ class TcpKientuongTests(unittest.TestCase):
                 api.run_api_tests(tcp, 'synthetic', 'unused', 1)
             login.assert_not_called()
 
+    def test_tcp439_result141_is_final_ctnv_error_without_retry(self):
+        denied = tcp.GarenaError('PRIVATE')
+        denied.garena_rejected, denied.garena_command, denied.garena_result = True, 439, 141
+        result, client, session, web = self.run_flow(failure=denied)
+        gate, stop = Mock(), Mock()
+        gate.wait.return_value, stop.wait.return_value = True, False
+        credential = api.BatchAccount(1, 'synthetic', 'PRIVATE_PASSWORD')
+        with patch.object(api, 'run_api_tests', return_value=result) as run, \
+                contextlib.redirect_stdout(io.StringIO()):
+            row = api.batch_check_one(credential, tcp, 1, gate, stop)
+        public = api.public_batch_row(row)
+        run.assert_called_once()
+        stop.wait.assert_not_called()
+        client._request.assert_called_once()
+        web.assert_not_called()
+        session.api_result.assert_not_called()
+        self.assertEqual((public['status'], public['result_type'], public['player_status']),
+                         ('OK', 'Lỗi CTNV', 'Lỗi CTNV'))
+        self.assertEqual(public['level'], '')
+        self.assertEqual(public['check_attempts'], '1')
+        self.assertEqual(public['tcp_login_ok'], '1')
+        self.assertEqual(public['auth_flow'], 'tcp439')
+        self.assertEqual(public['tcp_oauth_rejection_result'], '141')
+        self.assertNotIn('PRIVATE', json.dumps(public))
+        self.assertEqual(credential.password, '')
+
+    def test_tcp141_rule_does_not_match_other_flows_or_failures(self):
+        tcp_info = {'ok': True, 'auth_flow': 'tcp439', 'tcp_oauth_rejection_result': 141}
+        self.assertTrue(api.kientuong_tcp141_ctnv_error({'tcp': tcp_info}))
+        for changes in ({'ok': False}, {'auth_flow': 'web_sso'},
+                        {'tcp_oauth_rejection_result': 3}, {'tcp_oauth_rejection_result': 0},
+                        {'tcp_oauth_ok': True}, {'rate_limit_suspected': True}):
+            with self.subTest(changes=changes):
+                self.assertFalse(api.kientuong_tcp141_ctnv_error({'tcp': {**tcp_info, **changes}}))
+        self.assertFalse(api.kientuong_tcp141_ctnv_error({
+            'tcp': tcp_info, 'apis': {'kientuong_player': {'status': 429}}}))
+
 
 if __name__ == '__main__':
     unittest.main()

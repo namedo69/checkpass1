@@ -1,5 +1,21 @@
 # Vệ tinh — luồng Kiện Tướng TCP 439
 
+## Bổ sung phân loại TCP 439 / mã 141
+
+- Theo yêu cầu người dùng sau lượt test online 5 tài khoản: khi TCP login
+  thành công, `auth_flow=tcp439`, chưa nhận OAuth code và
+  `tcp_oauth_rejection_result=141`, checker chốt ngay **Lỗi CTNV**.
+- Row gửi master có `status=OK`, `result_type=player_status=Lỗi CTNV`,
+  `level` rỗng; giữ mã 141 trong diagnostics. `OK` ở đây là kết quả đã chốt,
+  không có nghĩa đã đọc được nhân vật hoặc xác nhận chưa tạo nhân vật.
+- Không retry trong checker; master dùng bucket `GRANT_ERROR` hiện có nên
+  không phân lại tài khoản này sang vệ tinh khác.
+- Không áp dụng quy tắc mới cho login thất bại, mã khác, rate limit,
+  timeout hoặc web SSO; dữ liệu nhân vật đủ level vẫn được ưu tiên.
+- Thay đổi ở checker dùng chung mà `satellite_worker.py` import, không cần
+  sửa giao thức report hay master. Đồng bộ source và push checkpass1–6;
+  push có thể kích hoạt auto-deploy, không chủ động restart dịch vụ.
+
 ## Trạng thái
 
 Đã sửa source **local D:\checkpass**. Bản vá được chuẩn bị để đồng bộ/push
