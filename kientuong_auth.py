@@ -39,6 +39,23 @@ def safe_error(body, fallback):
     return fallback
 
 
+def rejection_diagnostics(body, content_type):
+    """Fixed categories only; never expose response text, tokens or headers."""
+    mime = str(content_type).partition(';')[0].strip().casefold()
+    kind = ('JSON' if mime == 'application/json' or mime.endswith('+json') else
+            'HTML' if mime in ('text/html', 'application/xhtml+xml') else
+            'TEXT' if mime.startswith('text/') else 'OTHER')
+    code = safe_error(body, 'UNKNOWN')
+    # These codes describe request/session failures, not a verified bad password.
+    value = body.get('error') if isinstance(body, dict) else None
+    if isinstance(value, str) and value in (
+            'error_params', 'error_invalid_params', 'error_invalid_request',
+            'error_no_session', 'error_session_expired', 'error_login_failed',
+            'error_invalid_password', 'error_password', 'error_account'):
+        code = value
+    return {'response_kind': kind, 'upstream_code': code}
+
+
 class OAuthRedirectGuard(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         source = urllib.parse.urlsplit(req.full_url)

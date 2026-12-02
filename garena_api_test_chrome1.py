@@ -486,7 +486,7 @@ def garena_web_password(password: str, v1: str, v2: str) -> str:
     return (encryptor.update(md5_digest) + encryptor.finalize()).hex()
 
 
-from kientuong_auth import code_grant, terminal_authorization, safe_error, OAuthRedirectGuard, valid_code_callback
+from kientuong_auth import code_grant, terminal_authorization, safe_error, OAuthRedirectGuard, valid_code_callback, rejection_diagnostics
 
 
 class WebSession:
@@ -529,6 +529,17 @@ class WebSession:
             body = response[3]
             trace_event('http_response', host=urllib.parse.urlsplit(url).hostname,
                         http_status=response[0], elapsed_ms=round((time.monotonic()-request_started)*1000))
+            if response[0] in (401, 403, 429):
+                endpoint = urllib.parse.urlsplit(url)
+                stage = {'/api/prelogin': 'OAUTH_PRELOGIN',
+                         '/api/login': 'OAUTH_LOGIN',
+                         '/api/universal/oauth': 'OAUTH_INIT',
+                         '/oauth/token/grant': 'GRANT',
+                         '/auth/login/callback': 'CALLBACK',
+                         '/api/player/get': 'PLAYER'}.get(endpoint.path, 'OTHER')
+                trace_event('http_rejected', host=endpoint.hostname, stage=stage,
+                            http_status=response[0],
+                            **rejection_diagnostics(body, response[2]))
             throttled = response[0] == 429 or (isinstance(body, dict) and body.get("error") == "error_too_many_requests")
             if throttled:
                 delay = gate.throttle(self._last_retry_after)
@@ -1136,6 +1147,8 @@ def legacy_account_sso_probe(sso_key: str, sso_expiry: int, timeout: float,
                         oauth_params["redirect_uri"],
                     )
                     oauth_result["credential_login_status"] = login.get("status", 0)
+                    oauth_result["credential_login_stage"] = login.get("stage")
+                    oauth_result["challenge_required"] = bool(login.get("challenge_required"))
                     if not login.get("ok"):
                         oauth_result.update(terminal_authorization=True,
                                             error=safe_error(login, "oauth_login_failed"))
@@ -1854,7 +1867,8 @@ def kientuong_failure_diagnostics(result: Any) -> dict[str, str]:
         if chain.get("grant_attempted"):
             candidates.append(("GRANT", chain, "grant_status"))
         if chain.get("credential_login_called"):
-            candidates.append(("OAUTH_LOGIN", chain, "credential_login_status"))
+            stage = "OAUTH_PRELOGIN" if chain.get("credential_login_stage") == "prelogin" else "OAUTH_LOGIN"
+            candidates.append((stage, chain, "credential_login_status"))
         candidates.append(("OAUTH_INIT", chain, "status"))
     if auth:
         stage = {"oauth_init": "OAUTH_INIT", "oauth_grant": "GRANT",
@@ -1873,10 +1887,10 @@ def kientuong_failure_diagnostics(result: Any) -> dict[str, str]:
             reason = "RATE_LIMIT"
         elif error in ("error_require_grant", "require_grant"):
             reason = "REQUIRE_GRANT"
+        elif item.get("challenge_required") or error in ("error_captcha", "error_security", "error_otp"):
+            reason = "CHALLENGE"
         elif status in (401, 403) or error in ("error_access_denied", "access_denied"):
             reason = "AUTH_DENIED"
-        elif error in ("error_captcha", "error_security", "error_otp"):
-            reason = "CHALLENGE"
         elif isinstance(status, int) and not isinstance(status, bool) and 400 <= status <= 599:
             reason = "HTTP_ERROR"
         elif stage == "PLAYER" and (item.get("ok") or status == 200):
