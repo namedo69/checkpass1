@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 import threading
 import unittest
 import urllib.request
@@ -188,6 +189,7 @@ class KientuongGrantTests(unittest.TestCase):
             client.get_sso_key.return_value = SimpleNamespace(sso_key='synthetic-sso', expiry_time=9999999999)
             manager = contextlib.nullcontext((client, 123))
             with patch.object(api, 'login_with_proxy_fallback', return_value=manager), \
+                    patch.dict(os.environ, {'GARENA_KIENTUONG_AUTH_FLOW': 'web_sso'}), \
                     patch.object(api, 'resilient_tcp_client_type'), \
                     patch.object(api, 'legacy_account_sso_probe', return_value={
                         'accepted': True, 'account_to_kientuong_oauth': chain}), \

@@ -63,7 +63,6 @@ class OAuthRedirectGuard(urllib.request.HTTPRedirectHandler):
         if source.path == '/oauth/token/grant':
             return None  # No automatic POST replay or unvalidated code redirect.
         if (source.hostname == 'kientuong.lienquan.garena.vn'
-                and source.path == '/auth/login/callback'
                 and (target.scheme != 'https' or target.netloc != source.netloc
                      or target.username or target.password)):
             return None

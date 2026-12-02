@@ -187,6 +187,44 @@ def resilient_tcp_client_type(tcp_module: Any) -> type:
                                 retry_seconds=THROTTLE_RETRY_DELAY, command='0x1BA', code=3)
                     time.sleep(THROTTLE_RETRY_DELAY)
 
+        def get_kientuong_code(self) -> str:
+            """One web-targeted 439 request on this authenticated TCP session."""
+            from kientuong_auth import CALLBACK
+
+            if not self.uid or len(self.session_key or b"") != 16:
+                raise tcp_module.GarenaError("tcp_oauth_not_logged_in")
+            if getattr(self, "_kientuong_code_attempted", False):
+                raise tcp_module.GarenaError("tcp_oauth_already_attempted")
+            self._kientuong_code_attempted = True
+            payload = b"".join((
+                tcp_module._field_varint(1, 100054),
+                tcp_module._field_string(2, CALLBACK),
+                tcp_module._field_varint(3, 1),
+                tcp_module._field_varint(6, tcp_module.CLIENT_PLATFORM_ANDROID),
+            ))
+            reply = tcp_module._parse_message(self._request(0x1B7, payload, self.session_key))
+            if tcp_module._first_bytes(reply, 5):
+                rejection = tcp_module.GarenaError("tcp_oauth_rejected")
+                rejection.garena_rejected = True
+                raise rejection
+            codes = reply.get(1, [])
+            if len(codes) != 1 or not isinstance(codes[0], bytes):
+                raise tcp_module.GarenaError("tcp_oauth_invalid_code")
+            try:
+                code = codes[0].decode("ascii", "strict")
+                redirect = tcp_module._first_bytes(reply, 2).decode("ascii", "strict")
+            except UnicodeError:
+                raise tcp_module.GarenaError("tcp_oauth_invalid_code") from None
+            # Never reinterpret a JSON token bundle/URL as an authorization code.
+            if not 32 <= len(code) <= 2048 or any(
+                c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/="
+                for c in code
+            ):
+                raise tcp_module.GarenaError("tcp_oauth_invalid_code")
+            if len(reply.get(2, [])) > 1 or (redirect and redirect != CALLBACK):
+                raise tcp_module.GarenaError("tcp_oauth_invalid_redirect")
+            return code
+
         def _request(self, command: int, payload: bytes, key: bytes | None = None) -> bytes:
             request_started = time.monotonic()
             trace_event('tcp_send', command=f'0x{command:X}',
@@ -223,6 +261,7 @@ def resilient_tcp_client_type(tcp_module: Any) -> type:
                         command_name = {
                             0x100: "LOGIN_PREPARE",
                             0x101: "LOGIN",
+                            0x1B7: "TCP_OAUTH",
                             0x1BA: "SSO_KEY_GET",
                         }.get(command, "UNKNOWN")
                         rejection = tcp_module.GarenaError(
@@ -1245,8 +1284,119 @@ def login_with_proxy_fallback(client_type, account, password, timeout, proxy=Non
         stack.close()
 
 
+def run_tcp_kientuong_tests(tcp_module: Any, account: str, password: str, timeout: float,
+                            *, stop_event: threading.Event | None = None) -> dict[str, Any]:
+    """TCP LOGIN -> 439 code -> isolated Kiện Tướng cookie -> player; no web fallback."""
+    from kientuong_auth import CALLBACK
+
+    started = time.monotonic()
+    result: dict[str, Any] = {
+        "tcp": {"ok": False, "account": account, "auth_flow": "tcp439"},
+        "apis": {}, "web_auth": {},
+    }
+    auth: dict[str, Any] = {"ok": False, "stage": "tcp_oauth", "status": 0}
+    code = ""
+    try:
+        proxies = [p.strip() for p in os.environ.get("GARENA_TCP_PROXY_LIST", "").splitlines() if p.strip()]
+        if proxies:
+            import random
+            proxy = random.choice(proxies)
+        else:
+            proxy = os.environ.get("GARENA_TCP_PROXY", "").strip() or None
+        with login_with_proxy_fallback(resilient_tcp_client_type(tcp_module), account,
+                                       password, timeout, proxy, stop_event) as (client, uid):
+            result["tcp"].update(ok=True, uid=uid, credential_rejected=False,
+                                 session_key_bytes=len(client.session_key or b""), login_mode="legacy")
+            result["credential_valid"] = True
+            try:
+                if stop_event is not None and stop_event.is_set():
+                    auth.update(error="check_stopped", terminal_authorization=True)
+                    return result
+                code = client.get_kientuong_code()
+                result["tcp"]["tcp_oauth_ok"] = True
+            except Exception as exc:
+                rejected = bool(getattr(exc, "garena_rejected", False))
+                error = ("error_access_denied" if rejected else
+                         "kientuong_transport_failed" if isinstance(exc, OSError) else "tcp_oauth_failed")
+                auth.update(error=error,
+                            rejection_result=getattr(exc, "garena_result", 0),
+                            terminal_authorization=True)
+                result["tcp"]["tcp_oauth_rejection_result"] = auth["rejection_result"]
+                trace_event("tcp_oauth_failed", stage="TCP_OAUTH", command="0x1B7",
+                            code=auth["rejection_result"], error_class=type(exc).__name__)
+                return result
+            finally:
+                result["tcp"]["ignored_server_commands"] = [
+                    f"0x{item:X}" for item in client.ignored_server_commands]
+
+        # Code is kept only here, never in result/logs. TCP key never enters HTTP.
+        password = ""
+        callback = CALLBACK + "?" + urllib.parse.urlencode({"code": code})
+        if not valid_code_callback(callback):
+            auth.update(error="unexpected_callback_origin", terminal_authorization=True)
+            return result
+        session = WebSession(timeout)
+        if stop_event is not None and stop_event.is_set():
+            auth.update(error="check_stopped", terminal_authorization=True)
+            return result
+        auth["stage"] = "callback"
+        status, _, _, _ = session.request(callback)
+        code = callback = ""
+        auth["status"] = status
+        if not 200 <= status < 300:
+            auth.update(error="callback_failed", terminal_authorization=True)
+            return result
+        for attempt in range(1, KIENTUONG_MAX_ATTEMPTS + 1):
+            if stop_event is not None and stop_event.is_set():
+                auth.update(error="check_stopped", terminal_authorization=True)
+                return result
+            auth["stage"] = "player"
+            player = session.api_result("https://kientuong.lienquan.garena.vn/api/player/get",
+                                       headers={"Referer": "https://kientuong.lienquan.garena.vn/"})
+            result["apis"]["kientuong_player"] = player
+            auth["attempts"] = attempt
+            auth["status"] = player.get("status", 0)
+            if kientuong_player_has_level(player):
+                auth.update(ok=True, error=None)
+                break
+            if terminal_authorization(player) or result_rate_limit_suspected(player):
+                break
+            if attempt < KIENTUONG_MAX_ATTEMPTS:
+                if stop_event is not None:
+                    if stop_event.wait(0.75):
+                        break
+                else:
+                    time.sleep(0.75)
+        if not auth["ok"]:
+            auth.update(terminal_authorization=True, error="player_unconfirmed")
+    except Exception as exc:
+        if not result["tcp"]["ok"]:
+            elapsed = round((time.monotonic() - started) * 1000)
+            rate_limited = tcp_rate_limit_suspected(exc, elapsed)
+            result["tcp"].update(
+                error="tcp_login_failed", credential_rejected=tcp_login_was_rejected(exc) and not rate_limited,
+                rate_limit_suspected=rate_limited,
+                retryable_fast_rejection=not rate_limited and tcp_fast_login_rejection_should_retry(exc, elapsed),
+                rejection_command=getattr(exc, "garena_command", 0),
+                rejection_result=getattr(exc, "garena_result", 0))
+            result["credential_valid"] = False if result["tcp"]["credential_rejected"] else None
+        else:
+            auth.update(error="kientuong_transport_failed", terminal_authorization=True)
+    finally:
+        code = callback = password = ""
+        if result["tcp"]["ok"]:
+            result["web_auth"]["kientuong"] = auth
+        result["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+    return result
+
+
 def run_api_tests(tcp_module: Any, account: str, password: str, timeout: float,
                   *, stop_event: threading.Event | None = None) -> dict[str, Any]:
+    flow = os.environ.get("GARENA_KIENTUONG_AUTH_FLOW", "tcp439").strip().casefold()
+    if flow == "tcp439":
+        return run_tcp_kientuong_tests(tcp_module, account, password, timeout, stop_event=stop_event)
+    if flow != "web_sso":
+        raise ValueError("GARENA_KIENTUONG_AUTH_FLOW must be tcp439 or web_sso")
     started = time.monotonic()
     results: dict[str, Any] = {
         "tcp": {"ok": False, "account": account},
@@ -1755,6 +1905,7 @@ BATCH_FIELDNAMES = [
     "last_tcp_rejection_stage", "last_tcp_rejection_result",
     "login_rejection_confirmations",
     "check_attempts", "tcp_login_ok", "sso_ok", "sso_rejection_command", "sso_rejection_result",
+    "auth_flow", "tcp_oauth_ok", "tcp_oauth_rejection_result",
     "kientuong_failure_stage", "kientuong_http_status", "kientuong_failure_reason",
 ]
 BATCH_BAN_FIELDNAMES = ["banTime", "unbanTime"]
@@ -1872,6 +2023,7 @@ def kientuong_failure_diagnostics(result: Any) -> dict[str, str]:
         candidates.append(("OAUTH_INIT", chain, "status"))
     if auth:
         stage = {"oauth_init": "OAUTH_INIT", "oauth_grant": "GRANT",
+                 "tcp_oauth": "TCP_OAUTH", "player": "PLAYER",
                  "callback": "CALLBACK", "callback_validation": "CALLBACK",
                  "prelogin": "OAUTH_PRELOGIN", "login": "OAUTH_LOGIN"}.get(auth.get("stage"), "OAUTH")
         candidates.append((stage, auth, "status"))
@@ -1883,12 +2035,16 @@ def kientuong_failure_diagnostics(result: Any) -> dict[str, str]:
         reason = ""
         if error in ("sso_bridge_transport_failed", "kientuong_transport_failed"):
             reason = "TRANSPORT"
+        elif error == "tcp_oauth_failed":
+            reason = "UNCONFIRMED"
         elif status == 429 or error == "error_too_many_requests":
             reason = "RATE_LIMIT"
         elif error in ("error_require_grant", "require_grant"):
             reason = "REQUIRE_GRANT"
         elif item.get("challenge_required") or error in ("error_captcha", "error_security", "error_otp"):
             reason = "CHALLENGE"
+        elif error == "callback_failed":
+            reason = "AUTH_DENIED" if status in (401, 403) else "HTTP_ERROR"
         elif status in (401, 403) or error in ("error_access_denied", "access_denied"):
             reason = "AUTH_DENIED"
         elif isinstance(status, int) and not isinstance(status, bool) and 400 <= status <= 599:
@@ -2300,6 +2456,9 @@ def batch_check_one(
                sso_ok="1" if diagnostic_tcp.get("web_sso_key") else "0",
                sso_rejection_command=str(diagnostic_tcp.get("sso_rejection_command") or ""),
                sso_rejection_result=str(diagnostic_tcp.get("sso_rejection_result") or ""))
+    row.update(auth_flow=str(diagnostic_tcp.get("auth_flow") or "web_sso"),
+               tcp_oauth_ok="1" if diagnostic_tcp.get("tcp_oauth_ok") else "0",
+               tcp_oauth_rejection_result=str(diagnostic_tcp.get("tcp_oauth_rejection_result") or ""))
     if attempt_count and not kientuong_info_found:
         row["_special"] = "1"
     credential.password = ""
@@ -2544,7 +2703,7 @@ function playerStatusText(r){
  const text=String(r.player_status||'');
  if(r.status!=='CHƯA THỂ CHECK'||!r.kientuong_failure_reason)return text;
  const reason={TRANSPORT:'Lỗi kết nối',RATE_LIMIT:'Giới hạn truy cập',REQUIRE_GRANT:'Chưa cấp quyền',AUTH_DENIED:'Từ chối phiên/quyền',CHALLENGE:'Cần xác minh',HTTP_ERROR:'API lỗi',INCOMPLETE_PLAYER:'Thiếu dữ liệu nhân vật',UNCONFIRMED:'Chưa xác định'}[r.kientuong_failure_reason]||'Chưa xác định';
- const stage={PLAYER:'Đọc nhân vật',CALLBACK:'Callback',GRANT:'Cấp quyền',OAUTH_LOGIN:'Đăng nhập OAuth',OAUTH_PRELOGIN:'Khởi tạo đăng nhập',OAUTH_INIT:'Khởi tạo OAuth',OAUTH:'OAuth',SSO_BRIDGE:'SSO sang web',UNKNOWN:'Chưa rõ bước'}[r.kientuong_failure_stage]||'Chưa rõ bước';
+  const stage={TCP_OAUTH:'Cấp code TCP 439',PLAYER:'Đọc nhân vật',CALLBACK:'Callback',GRANT:'Cấp quyền',OAUTH_LOGIN:'Đăng nhập OAuth',OAUTH_PRELOGIN:'Khởi tạo đăng nhập',OAUTH_INIT:'Khởi tạo OAuth',OAUTH:'OAuth',SSO_BRIDGE:'SSO sang web',UNKNOWN:'Chưa rõ bước'}[r.kientuong_failure_stage]||'Chưa rõ bước';
  const status=/^[1-5]\d{2}$/.test(String(r.kientuong_http_status||''))?' · HTTP '+r.kientuong_http_status:'';
  return reason+' · '+stage+status;
 }
