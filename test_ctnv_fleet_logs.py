@@ -12,7 +12,8 @@ class CtnvFleetLogTests(unittest.TestCase):
     def test_pending_diagnostics_survive_worker_and_buffer_without_secrets(self):
         row = {'stt': '1', 'status': 'CHƯA THỂ CHECK',
                'kientuong_failure_stage': 'OAUTH_LOGIN',
-               'kientuong_http_status': '403', 'kientuong_failure_reason': 'AUTH_DENIED',
+                'kientuong_http_status': '403', 'kientuong_failure_reason': 'AUTH_DENIED',
+                'tcp_oauth_failure_detail': 'CODE_LENGTH_INVALID',
                'account': 'PRIVATE_USER', '_credential': 'PRIVATE_PASS',
                'uid': 'PRIVATE_UID', 'session_key': 'PRIVATE_KEY'}
         def batch(*args, **kwargs):
@@ -25,7 +26,8 @@ class CtnvFleetLogTests(unittest.TestCase):
                 {'chunk_id': 42, 'accounts': ['PRIVATE_USER|PRIVATE_PASS']}, threading.Event())
         entries = [e['data'] for e in logs._logs if e['data'].get('event') == 'account_result']
         self.assertEqual(len(entries), 1)
-        for key in ('kientuong_failure_stage', 'kientuong_http_status', 'kientuong_failure_reason'):
+        for key in ('kientuong_failure_stage', 'kientuong_http_status', 'kientuong_failure_reason',
+                    'tcp_oauth_failure_detail'):
             self.assertEqual(entries[0][key], row[key])
         for secret in ('PRIVATE_USER', 'PRIVATE_PASS', 'PRIVATE_UID', 'PRIVATE_KEY'):
             self.assertNotIn(secret, json.dumps(entries))

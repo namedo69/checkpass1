@@ -71,6 +71,12 @@ KIENTUONG_MAX_ATTEMPTS = 1 + KIENTUONG_MAX_RETRIES
 TCP_FAST_REJECTION_RATE_LIMIT_MS = 600
 THROTTLE_MAX_ATTEMPTS = 10
 THROTTLE_RETRY_DELAY = 1.0
+TCP_OAUTH_FAILURE_DETAILS = frozenset({
+    "NOT_LOGGED_IN", "ALREADY_ATTEMPTED", "MALFORMED_RESPONSE", "BODY_ERROR",
+    "CODE_FIELD_INVALID", "CODE_NON_ASCII", "CODE_LENGTH_INVALID",
+    "CODE_CHARACTERS_INVALID", "JSON_RESPONSE_NOT_CODE", "URL_RESPONSE_NOT_CODE",
+    "REDIRECT_NON_ASCII", "REDIRECT_MISMATCH", "TRANSPORT_FAILURE", "REQUEST_FAILED",
+})
 
 
 def _normalized_error_text(value: Any) -> str:
@@ -191,10 +197,17 @@ def resilient_tcp_client_type(tcp_module: Any) -> type:
             """One web-targeted 439 request on this authenticated TCP session."""
             from kientuong_auth import CALLBACK
 
+            def fail(detail: str, *, rejected: bool = False) -> None:
+                error = tcp_module.GarenaError("tcp_oauth_" + detail.lower())
+                error.tcp_oauth_failure_detail = detail
+                if rejected:
+                    error.garena_rejected = True
+                raise error
+
             if not self.uid or len(self.session_key or b"") != 16:
-                raise tcp_module.GarenaError("tcp_oauth_not_logged_in")
+                fail("NOT_LOGGED_IN")
             if getattr(self, "_kientuong_code_attempted", False):
-                raise tcp_module.GarenaError("tcp_oauth_already_attempted")
+                fail("ALREADY_ATTEMPTED")
             self._kientuong_code_attempted = True
             payload = b"".join((
                 tcp_module._field_varint(1, 100054),
@@ -202,27 +215,38 @@ def resilient_tcp_client_type(tcp_module: Any) -> type:
                 tcp_module._field_varint(3, 1),
                 tcp_module._field_varint(6, tcp_module.CLIENT_PLATFORM_ANDROID),
             ))
-            reply = tcp_module._parse_message(self._request(0x1B7, payload, self.session_key))
+            raw_reply = self._request(0x1B7, payload, self.session_key)
+            try:
+                reply = tcp_module._parse_message(raw_reply)
+            except tcp_module.GarenaError:
+                fail("MALFORMED_RESPONSE")
             if tcp_module._first_bytes(reply, 5):
-                rejection = tcp_module.GarenaError("tcp_oauth_rejected")
-                rejection.garena_rejected = True
-                raise rejection
+                fail("BODY_ERROR", rejected=True)
             codes = reply.get(1, [])
             if len(codes) != 1 or not isinstance(codes[0], bytes):
-                raise tcp_module.GarenaError("tcp_oauth_invalid_code")
+                fail("CODE_FIELD_INVALID")
             try:
                 code = codes[0].decode("ascii", "strict")
-                redirect = tcp_module._first_bytes(reply, 2).decode("ascii", "strict")
             except UnicodeError:
-                raise tcp_module.GarenaError("tcp_oauth_invalid_code") from None
+                fail("CODE_NON_ASCII")
             # Never reinterpret a JSON token bundle/URL as an authorization code.
-            if not 32 <= len(code) <= 2048 or any(
+            if code.lstrip().startswith(("{", "[")):
+                fail("JSON_RESPONSE_NOT_CODE")
+            if code.casefold().startswith(("https://", "http://")):
+                fail("URL_RESPONSE_NOT_CODE")
+            if not 32 <= len(code) <= 2048:
+                fail("CODE_LENGTH_INVALID")
+            if any(
                 c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/="
                 for c in code
             ):
-                raise tcp_module.GarenaError("tcp_oauth_invalid_code")
+                fail("CODE_CHARACTERS_INVALID")
+            try:
+                redirect = tcp_module._first_bytes(reply, 2).decode("ascii", "strict")
+            except UnicodeError:
+                fail("REDIRECT_NON_ASCII")
             if len(reply.get(2, [])) > 1 or (redirect and redirect != CALLBACK):
-                raise tcp_module.GarenaError("tcp_oauth_invalid_redirect")
+                fail("REDIRECT_MISMATCH")
             return code
 
         def _request(self, command: int, payload: bytes, key: bytes | None = None) -> bytes:
@@ -1322,8 +1346,14 @@ def run_tcp_kientuong_tests(tcp_module: Any, account: str, password: str, timeou
                             rejection_result=getattr(exc, "garena_result", 0),
                             terminal_authorization=True)
                 result["tcp"]["tcp_oauth_rejection_result"] = auth["rejection_result"]
+                detail = getattr(exc, "tcp_oauth_failure_detail", "")
+                # Only local fixed categories, never str(exc) or server response data.
+                if detail not in TCP_OAUTH_FAILURE_DETAILS:
+                    detail = "TRANSPORT_FAILURE" if isinstance(exc, OSError) else "REQUEST_FAILED"
+                result["tcp"]["tcp_oauth_failure_detail"] = detail
                 trace_event("tcp_oauth_failed", stage="TCP_OAUTH", command="0x1B7",
-                            code=auth["rejection_result"], error_class=type(exc).__name__)
+                            code=auth["rejection_result"], error_class=type(exc).__name__,
+                            tcp_oauth_failure_detail=detail)
                 return result
             finally:
                 result["tcp"]["ignored_server_commands"] = [
@@ -1906,6 +1936,7 @@ BATCH_FIELDNAMES = [
     "login_rejection_confirmations",
     "check_attempts", "tcp_login_ok", "sso_ok", "sso_rejection_command", "sso_rejection_result",
     "auth_flow", "tcp_oauth_ok", "tcp_oauth_rejection_result",
+    "tcp_oauth_failure_detail",
     "kientuong_failure_stage", "kientuong_http_status", "kientuong_failure_reason",
 ]
 BATCH_BAN_FIELDNAMES = ["banTime", "unbanTime"]
@@ -2459,6 +2490,8 @@ def batch_check_one(
     row.update(auth_flow=str(diagnostic_tcp.get("auth_flow") or "web_sso"),
                tcp_oauth_ok="1" if diagnostic_tcp.get("tcp_oauth_ok") else "0",
                tcp_oauth_rejection_result=str(diagnostic_tcp.get("tcp_oauth_rejection_result") or ""))
+    detail = diagnostic_tcp.get("tcp_oauth_failure_detail")
+    row["tcp_oauth_failure_detail"] = detail if detail in TCP_OAUTH_FAILURE_DETAILS else ""
     if attempt_count and not kientuong_info_found:
         row["_special"] = "1"
     credential.password = ""

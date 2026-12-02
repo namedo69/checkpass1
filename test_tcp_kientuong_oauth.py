@@ -20,7 +20,7 @@ class TcpKientuongTests(unittest.TestCase):
     def client(self, reply=None):
         client = api.resilient_tcp_client_type(tcp)(timeout=1)
         client.uid, client.session_key = 123, b'k' * 16
-        client._request = Mock(return_value=reply or tcp._field_string(1, CODE))
+        client._request = Mock(return_value=tcp._field_string(1, CODE) if reply is None else reply)
         return client
 
     def test_request_uses_current_session_and_exact_web_target_once(self):
@@ -77,8 +77,8 @@ class TcpKientuongTests(unittest.TestCase):
             client.get_kientuong_code()
         self.assertEqual(client._request.call_count, 1)
 
-    def run_flow(self, *, failure=None, callback_status=200, player=None, stop=None):
-        client = self.client()
+    def run_flow(self, *, failure=None, reply=None, callback_status=200, player=None, stop=None):
+        client = self.client(reply)
         if failure:
             client._request.side_effect = failure
         session = api.WebSession(1)
@@ -92,6 +92,71 @@ class TcpKientuongTests(unittest.TestCase):
                 patch.object(api.time, 'sleep'), patch.object(api, 'trace_event'):
             result = api.run_api_tests(tcp, 'synthetic', 'PRIVATE_PASSWORD', 1, stop_event=stop)
         return result, client, session, web
+
+    def test_validation_details_are_fixed_and_never_expose_response(self):
+        cases = (
+            (b'', 'CODE_FIELD_INVALID'),
+            (b'\x0a\x7f', 'MALFORMED_RESPONSE'),
+            (tcp._field_varint(1, 123), 'CODE_FIELD_INVALID'),
+            (tcp._field_string(1, CODE) * 2, 'CODE_FIELD_INVALID'),
+            (tcp._field_string(1, 'PRIVATE'), 'CODE_LENGTH_INVALID'),
+            (tcp._field_bytes(1, b'\xffPRIVATE'), 'CODE_NON_ASCII'),
+            (tcp._field_string(1, '{"access_token":"PRIVATE"}'), 'JSON_RESPONSE_NOT_CODE'),
+            (tcp._field_string(1, 'https://example.invalid/PRIVATE'), 'URL_RESPONSE_NOT_CODE'),
+            (tcp._field_string(1, CODE + ':PRIVATE'), 'CODE_CHARACTERS_INVALID'),
+            (tcp._field_string(1, CODE) + tcp._field_bytes(2, b'\xffPRIVATE'), 'REDIRECT_NON_ASCII'),
+            (tcp._field_string(1, CODE) + tcp._field_string(2, 'https://PRIVATE.invalid/'), 'REDIRECT_MISMATCH'),
+            (tcp._field_string(5, 'PRIVATE'), 'BODY_ERROR'),
+        )
+        for reply, expected in cases:
+            with self.subTest(expected=expected):
+                result, client, session, web = self.run_flow(reply=reply)
+                self.assertEqual(result['tcp']['tcp_oauth_failure_detail'], expected)
+                self.assertNotIn('PRIVATE', json.dumps(result))
+                client._request.assert_called_once()
+                web.assert_not_called()
+                session.api_result.assert_not_called()
+
+    def test_header_success_with_invalid_body_using_real_packet_helpers(self):
+        # Exercise real encrypt/decrypt, frame handling and protobuf parsing without sockets.
+        module = api.tcp_ui.load_verified_tcp_module()
+        for reply, expected in ((module._field_string(1, CODE), None),
+                                (module._field_string(1, 'short'), 'CODE_LENGTH_INVALID'),
+                                (b'\x0a\x7f', 'MALFORMED_RESPONSE')):
+            with self.subTest(expected=expected):
+                client = api.resilient_tcp_client_type(module)(timeout=1)
+                client.uid, client.session_key = 123, b'k' * 16
+                client.socket = Mock()
+                client.socket.getpeername.return_value = ('127.0.0.1', 19000)
+                packet = module._encode_packet(1, 439, reply, client.session_key)
+                client._receive_exact = Mock(side_effect=(packet[:4], packet[4:]))
+                with patch.object(api, 'trace_event') as trace:
+                    if expected:
+                        with self.assertRaises(module.GarenaError) as error:
+                            client.get_kientuong_code()
+                        self.assertEqual(error.exception.tcp_oauth_failure_detail, expected)
+                    else:
+                        self.assertEqual(client.get_kientuong_code(), CODE)
+                response = [c.kwargs for c in trace.call_args_list if c.args == ('tcp_response',)]
+                self.assertEqual(response[0]['code'], 0)
+                client.socket.sendall.assert_called_once()
+
+    def test_failure_detail_survives_batch_and_unknown_text_is_not_exposed(self):
+        for injected, expected in (('CODE_LENGTH_INVALID', 'CODE_LENGTH_INVALID'),
+                                   ('PRIVATE_SERVER_TEXT', 'REQUEST_FAILED')):
+            failure = tcp.GarenaError('PRIVATE')
+            failure.tcp_oauth_failure_detail = injected
+            result, _, _, _ = self.run_flow(failure=failure)
+            gate, stop = Mock(), Mock()
+            gate.wait.return_value, stop.wait.return_value = True, False
+            with patch.object(api, 'run_api_tests', return_value=result) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                row = api.batch_check_one(api.BatchAccount(1, 'synthetic', 'PRIVATE'), tcp, 1, gate, stop)
+            public = api.public_batch_row(row)
+            self.assertEqual(public['tcp_oauth_failure_detail'], expected)
+            self.assertEqual(public['status'], 'CHƯA THỂ CHECK')
+            self.assertNotIn('PRIVATE', json.dumps(public))
+            run.assert_called_once()
 
     def test_success_without_sso_or_web_password_login(self):
         result, client, session, web = self.run_flow()

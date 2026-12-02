@@ -14,7 +14,7 @@ def trace_context(**values):
     _context.values = values
 def trace_event(event, **values):
     diagnostic_print('[satellite-diag] '+json.dumps({**getattr(_context,'values',{}),'event':event,**values}),flush=True)
-_fields = frozenset(('event','timestamp','satellite','commit','workers','max_chunks','cooldown_seconds','chunks_active','chunks_claimed','chunks_completed','chunks_failed','accounts_claimed','accounts_completed','chunk_id','stt','status','elapsed_ms','check_attempts','tcp_login_ok','sso_ok','last_tcp_rejection_stage','last_tcp_rejection_result','sso_rejection_command','sso_rejection_result','stopped','chunks','seconds','kientuong_failure_stage','kientuong_http_status','kientuong_failure_reason','response_kind','upstream_code','auth_flow','tcp_oauth_ok','tcp_oauth_rejection_result'))
+_fields = frozenset(('event','timestamp','satellite','commit','workers','max_chunks','cooldown_seconds','chunks_active','chunks_claimed','chunks_completed','chunks_failed','accounts_claimed','accounts_completed','chunk_id','stt','status','elapsed_ms','check_attempts','tcp_login_ok','sso_ok','last_tcp_rejection_stage','last_tcp_rejection_result','sso_rejection_command','sso_rejection_result','stopped','chunks','seconds','kientuong_failure_stage','kientuong_http_status','kientuong_failure_reason','response_kind','upstream_code','auth_flow','tcp_oauth_ok','tcp_oauth_rejection_result', 'tcp_oauth_failure_detail'))
 
 def diagnostic_print(*args, **kwargs):
     global _sequence

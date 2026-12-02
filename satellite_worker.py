@@ -328,7 +328,8 @@ def _process_chunk(client: _Client, tcp_module: Any, claim: dict, stop_event: th
                   'last_tcp_rejection_stage', 'last_tcp_rejection_result',
                   'sso_rejection_command', 'sso_rejection_result',
                   'kientuong_failure_stage', 'kientuong_http_status', 'kientuong_failure_reason',
-                  'auth_flow', 'tcp_oauth_ok', 'tcp_oauth_rejection_result')
+                  'auth_flow', 'tcp_oauth_ok', 'tcp_oauth_rejection_result',
+                  'tcp_oauth_failure_detail')
         print('[satellite-diag] ' + json.dumps({'event': 'account_result', 'satellite': SATELLITE_ID,
               'commit': GIT_COMMIT, 'chunk_id': chunk_id,
               **{key: row.get(key, '') for key in fields}}, ensure_ascii=True), flush=True)
