@@ -76,6 +76,9 @@ TCP_OAUTH_FAILURE_DETAILS = frozenset({
     "CODE_FIELD_INVALID", "CODE_NON_ASCII", "CODE_LENGTH_INVALID",
     "CODE_CHARACTERS_INVALID", "JSON_RESPONSE_NOT_CODE", "URL_RESPONSE_NOT_CODE",
     "REDIRECT_NON_ASCII", "REDIRECT_MISMATCH", "TRANSPORT_FAILURE", "REQUEST_FAILED",
+    "REDIRECT_FIELD_INVALID", "REDIRECT_INVALID_URL", "REDIRECT_SCHEME_MISMATCH",
+    "REDIRECT_ORIGIN_MISMATCH", "REDIRECT_PATH_MISMATCH", "REDIRECT_FRAGMENT",
+    "REDIRECT_QUERY_INVALID", "REDIRECT_CODE_MISMATCH",
 })
 
 
@@ -195,7 +198,7 @@ def resilient_tcp_client_type(tcp_module: Any) -> type:
 
         def get_kientuong_code(self) -> str:
             """One web-targeted 439 request on this authenticated TCP session."""
-            from kientuong_auth import CALLBACK
+            from kientuong_auth import CALLBACK, tcp_code_redirect_failure
 
             def fail(detail: str, *, rejected: bool = False) -> None:
                 error = tcp_module.GarenaError("tcp_oauth_" + detail.lower())
@@ -241,12 +244,16 @@ def resilient_tcp_client_type(tcp_module: Any) -> type:
                 for c in code
             ):
                 fail("CODE_CHARACTERS_INVALID")
+            redirects = reply.get(2, [])
+            if len(redirects) > 1 or (redirects and not isinstance(redirects[0], bytes)):
+                fail("REDIRECT_FIELD_INVALID")
             try:
                 redirect = tcp_module._first_bytes(reply, 2).decode("ascii", "strict")
             except UnicodeError:
                 fail("REDIRECT_NON_ASCII")
-            if len(reply.get(2, [])) > 1 or (redirect and redirect != CALLBACK):
-                fail("REDIRECT_MISMATCH")
+            redirect_failure = tcp_code_redirect_failure(redirect, code)
+            if redirect_failure:
+                fail(redirect_failure)
             return code
 
         def _request(self, command: int, payload: bytes, key: bytes | None = None) -> bytes:

@@ -69,6 +69,34 @@ class OAuthRedirectGuard(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def tcp_code_redirect_failure(url, code):
+    """Classify a TCP redirect without exposing its URL or authorization code."""
+    if not url or url == CALLBACK:
+        return ''
+    if any(ord(c) < 33 or ord(c) == 127 or c == '\\' for c in url):
+        return 'REDIRECT_INVALID_URL'
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        target = urllib.parse.urlsplit(CALLBACK)
+        if parsed.scheme != 'https':
+            return 'REDIRECT_SCHEME_MISMATCH'
+        if parsed.netloc != target.netloc or parsed.username or parsed.password:
+            return 'REDIRECT_ORIGIN_MISMATCH'
+        if parsed.path != target.path:
+            return 'REDIRECT_PATH_MISMATCH'
+        if parsed.fragment or '#' in url:
+            return 'REDIRECT_FRAGMENT'
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True,
+                                     strict_parsing=True, max_num_fields=8)
+        if set(query) != {'code'} or len(query['code']) != 1:
+            return 'REDIRECT_QUERY_INVALID'
+        if query['code'][0] != code:
+            return 'REDIRECT_CODE_MISMATCH'
+        return ''
+    except (ValueError, TypeError):
+        return 'REDIRECT_INVALID_URL'
+
+
 def valid_code_callback(url):
     try:
         parsed = urllib.parse.urlsplit(url)

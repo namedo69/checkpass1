@@ -105,7 +105,7 @@ class TcpKientuongTests(unittest.TestCase):
             (tcp._field_string(1, 'https://example.invalid/PRIVATE'), 'URL_RESPONSE_NOT_CODE'),
             (tcp._field_string(1, CODE + ':PRIVATE'), 'CODE_CHARACTERS_INVALID'),
             (tcp._field_string(1, CODE) + tcp._field_bytes(2, b'\xffPRIVATE'), 'REDIRECT_NON_ASCII'),
-            (tcp._field_string(1, CODE) + tcp._field_string(2, 'https://PRIVATE.invalid/'), 'REDIRECT_MISMATCH'),
+            (tcp._field_string(1, CODE) + tcp._field_string(2, 'https://PRIVATE.invalid/'), 'REDIRECT_ORIGIN_MISMATCH'),
             (tcp._field_string(5, 'PRIVATE'), 'BODY_ERROR'),
         )
         for reply, expected in cases:
@@ -116,6 +116,52 @@ class TcpKientuongTests(unittest.TestCase):
                 client._request.assert_called_once()
                 web.assert_not_called()
                 session.api_result.assert_not_called()
+
+    def test_redirect_accepts_only_exact_callback_or_same_code_query(self):
+        from kientuong_auth import tcp_code_redirect_failure
+        # A server may return the registered URI or the completed callback URI.
+        for redirect in ('', CALLBACK, CALLBACK + '?' + urllib.parse.urlencode({'code': CODE}),
+                         CALLBACK + '?' + urllib.parse.urlencode({'code': 'a+' * 20})):
+            code = 'a+' * 20 if 'a%2B' in redirect else CODE
+            self.assertEqual(tcp_code_redirect_failure(redirect, code), '')
+        for redirect, expected in (
+                (CALLBACK + '?code=PRIVATE', 'REDIRECT_CODE_MISMATCH'),
+                (CALLBACK + '?code=' + CODE + '&code=' + CODE, 'REDIRECT_QUERY_INVALID'),
+                (CALLBACK + '?code=' + CODE + '&error=PRIVATE', 'REDIRECT_QUERY_INVALID'),
+                (CALLBACK + '?code=' + CODE + '&state=PRIVATE', 'REDIRECT_QUERY_INVALID'),
+                (CALLBACK + '?', 'REDIRECT_QUERY_INVALID'),
+                (CALLBACK + '/', 'REDIRECT_PATH_MISMATCH'),
+                (CALLBACK + '#PRIVATE', 'REDIRECT_FRAGMENT'),
+                (CALLBACK + '#', 'REDIRECT_FRAGMENT'),
+                (CALLBACK.replace('https:', 'http:'), 'REDIRECT_SCHEME_MISMATCH'),
+                ('gop100054://auth/', 'REDIRECT_SCHEME_MISMATCH'),
+                (CALLBACK.replace('.vn/', '.vn.evil.invalid/'), 'REDIRECT_ORIGIN_MISMATCH'),
+                (CALLBACK.replace('https://', 'https://PRIVATE@'), 'REDIRECT_ORIGIN_MISMATCH'),
+                (CALLBACK + '\n', 'REDIRECT_INVALID_URL'),
+                (CALLBACK + '\\PRIVATE', 'REDIRECT_INVALID_URL')):
+            with self.subTest(expected=expected):
+                self.assertEqual(tcp_code_redirect_failure(redirect, CODE), expected)
+
+    def test_full_callback_redirect_reaches_web_but_mismatches_never_do(self):
+        callback = CALLBACK + '?' + urllib.parse.urlencode({'code': CODE})
+        result, client, session, web = self.run_flow(
+            reply=tcp._field_string(1, CODE) + tcp._field_string(2, callback))
+        self.assertTrue(result['web_auth']['kientuong']['ok'])
+        self.assertEqual(session.request.call_args.args[0], callback)
+        web.assert_called_once()
+        client._request.assert_called_once()
+        for redirects, expected in (
+                (tcp._field_string(2, CALLBACK) * 2, 'REDIRECT_FIELD_INVALID'),
+                (tcp._field_varint(2, 1), 'REDIRECT_FIELD_INVALID'),
+                (tcp._field_string(2, CALLBACK + '?code=PRIVATE'), 'REDIRECT_CODE_MISMATCH'),
+                (tcp._field_string(2, 'gop100054://auth/'), 'REDIRECT_SCHEME_MISMATCH')):
+            with self.subTest(expected=expected):
+                result, client, session, web = self.run_flow(reply=tcp._field_string(1, CODE) + redirects)
+                self.assertEqual(result['tcp']['tcp_oauth_failure_detail'], expected)
+                web.assert_not_called()
+                session.request.assert_not_called()
+                client._request.assert_called_once()
+                self.assertNotIn('PRIVATE', json.dumps(result))
 
     def test_header_success_with_invalid_body_using_real_packet_helpers(self):
         # Exercise real encrypt/decrypt, frame handling and protobuf parsing without sockets.
