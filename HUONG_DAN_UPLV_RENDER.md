@@ -1,5 +1,11 @@
 # Deploy vệ tinh UpLv lên Render — 0.5.1
 
+> **Cấu hình hiện tại đã chuyển sang vệ tinh CheckPass thường.** Giữ đường dẫn
+> `Dockerfile.uplv` và `render_uplv.yaml` để tái sử dụng service cũ, nhưng Docker
+> chạy `python -B service-litesel.py`, nhận việc qua `/api/claim`, không chạy UpLv
+> hay buff-like. Xem mục **Chuyển vệ tinh UpLv sang CheckPass thường bằng Docker**
+> trong `HUONG_DAN_VE_TINH.md` để deploy. Phần UpLv bên dưới là lịch sử.
+
 ## Web403 cố định10giây — 0.6.20
 
 - Thay chính sách0.6.19: phần chờ web403 do code tự đặt luôn10giây,
