@@ -1,17 +1,15 @@
 FROM python:3.14-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2 UPLV_STATE_DIR=/state
+# Keep the existing Dockerfile path for services previously deployed as UpLv.
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2 SATELLITE_SERVICE_TYPE=normal
 WORKDIR /app
-COPY requirements_uplv.txt ./
-RUN pip install --no-cache-dir -r requirements_uplv.txt
-COPY uplv_satellite.py uplv_engine.py uplv_auth_policy.py uplv_profile_v2.py uplv_config.py uplv_health.py uplv_logs.py uplv_kientuong.py uplv_failure_policy.py ./
-COPY uplv_auth_proxy.py uplv_auth_proxy_transport.py uplv_control_tls.py ./
-COPY uplv_runtime/ ./uplv_runtime/
-# CheckPass engine files (for UPLV satellites running in checkpass mode)
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY service-litesel.py satellite_worker.py satellite_account_pool.py satellite_log_view.py ./
 COPY garena_api_test_chrome1.py garena_api_test_chrome.py garena_tcp_login_chrome.py garena_tcp.py ./
 COPY garena_tcp_rate_limit_probe.py export_dates.py db.py ./
 COPY kientuong_auth.py garena_http_gate.py ./
 RUN python -B -c "from pathlib import Path; [compile(p.read_bytes(), str(p), 'exec') for p in Path('/app').rglob('*.py')]"
-COPY buff_like/ ./buff_like/
-ENV WORKER_MODE=uplv
-RUN python -B uplv_satellite.py --check-runtime
-CMD ["python", "-B", "uplv_satellite.py"]
+# Offline smoke check: import the normal worker and verify the TCP source hash.
+RUN python -B -c "import runpy; runpy.run_path('service-litesel.py'); import satellite_worker as w; assert w.SERVICE_TYPE == 'normal' and w.CLAIM_ENDPOINT == '/api/claim'; w.tcp_ui.load_verified_tcp_module()"
+EXPOSE 8765
+CMD ["python", "-B", "service-litesel.py"]

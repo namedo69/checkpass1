@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .env
+.env.checkpass
 
 # File chua mat khau - TUYET DOI khong push
 accounts_probe.txt

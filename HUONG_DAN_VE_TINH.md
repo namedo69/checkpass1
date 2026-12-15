@@ -26,6 +26,56 @@
 
 ---
 
+## Chuyển vệ tinh UpLv sang CheckPass thường bằng Docker
+
+`Dockerfile.uplv` được giữ nguyên tên để service Docker cũ không phải đổi đường
+dẫn. Image hiện chạy `python -B service-litesel.py`, ép pool `normal`, gọi
+`/api/claim`; không còn đóng gói/chạy engine UpLv hoặc buff-like.
+
+### Render (tái sử dụng service UpLv)
+
+1. Dừng nhận việc UpLv mới và chờ các phòng đang chạy hoàn tất/đối soát lease
+   trước khi redeploy. Không xóa state cũ.
+2. Giữ **Runtime: Docker**, **Dockerfile Path: `./Dockerfile.uplv`**,
+   **Docker Build Context: `.`**, **Health Check Path: `/healthz`**.
+3. Xóa **Docker Command** override cũ (nếu có) để dùng CMD trong image, hoặc đặt
+   `python -B service-litesel.py`.
+4. Giữ `MASTER_URL`, `MASTER_TOKEN`, `SATELLITE_ID` của service; đặt
+   `SATELLITE_SERVICE_TYPE=normal`. Có thể xóa `WORKER_MODE` và các biến `UPLV_*`
+   không còn dùng. Không đưa token vào source hoặc Dockerfile.
+5. Deploy source đã cập nhật. Blueprint cũ `render_uplv.yaml` cũng đã chuyển
+   sang pool thường; tên service cũ được giữ nguyên.
+
+### Docker trên PC/VPS
+
+Chạy tại thư mục repository. Tạo file `.env.checkpass` riêng trên máy deploy:
+
+```dotenv
+MASTER_URL=https://checkpass-4grp.onrender.com
+MASTER_TOKEN=THAY_BANG_TOKEN_MASTER_CUA_BAN
+SATELLITE_ID=checkpass-normal-1
+SATELLITE_SERVICE_TYPE=normal
+TIMEOUT=20.0
+POLL_INTERVAL=10
+```
+
+Không commit file token này. Các lệnh dưới dùng được trong PowerShell lẫn Bash:
+
+```sh
+docker build -f Dockerfile.uplv -t checkpass-normal:latest .
+docker run -d --name checkpass-normal-1 --restart unless-stopped --env-file .env.checkpass -p 127.0.0.1:8765:8765 checkpass-normal:latest
+docker logs --tail 100 -f checkpass-normal-1
+```
+
+Health check local: `http://127.0.0.1:8765/healthz`. Worker chỉ cần gọi ra master,
+không cần public cổng 8765. Nếu master cần gọi endpoint điều khiển/xem log,
+hãy cấu hình đường truy cập riêng phù hợp và giữ xác thực token.
+
+Nếu thay container UpLv cũ, chỉ dừng container đó sau khi đã drain/đối soát
+phòng; không chạy hai container trùng `SATELLITE_ID`. Không xóa volume state cũ.
+
+---
+
 ## Biến môi trường chung (tất cả vệ tinh)
 
 | Biến | Bắt buộc | Mô tả | Mặc định |

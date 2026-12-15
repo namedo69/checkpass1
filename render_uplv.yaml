@@ -1,4 +1,5 @@
 services:
+  # Existing UpLv service now runs the normal CheckPass satellite.
   - type: web
     name: checkpass-uplv
     runtime: docker
@@ -7,11 +8,11 @@ services:
     dockerContext: .
     healthCheckPath: /healthz
     envVars:
-      - key: WORKER_MODE
-        value: uplv
+      - key: SATELLITE_SERVICE_TYPE
+        value: normal
+      - key: MASTER_URL
+        value: "https://checkpass-4grp.onrender.com"
       - key: MASTER_TOKEN
         sync: false
-      - key: UPLV_STATE_DIR
-        value: /state
       - key: MALLOC_ARENA_MAX
         value: "2"
