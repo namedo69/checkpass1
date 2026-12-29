@@ -1293,7 +1293,8 @@ def legacy_account_sso_probe(sso_key: str, sso_expiry: int, timeout: float,
         }
 @contextmanager
 def login_with_proxy_fallback(client_type, account, password, timeout, proxy=None, stop_event=None):
-    """Try direct TCP login first, then at most one configured backup proxy."""
+    """Try a backup route on transport failure, never on an explicit login refusal."""
+    client = None
     for route in ([None, proxy] if proxy else [None]):
         if stop_event is not None and stop_event.is_set():
             raise RuntimeError("Đã dừng")
@@ -1302,8 +1303,13 @@ def login_with_proxy_fallback(client_type, account, password, timeout, proxy=Non
         try:
             client = stack.enter_context(client)
             uid = int(client.login(account, password))
-        except Exception:
+        except Exception as exc:
             stack.close()
+            # Preserve the server response for the account-level confirmation
+            # rules; a failed backup connection must not overwrite code 105.
+            if (bool(getattr(exc, "garena_rejected", False))
+                    and getattr(exc, "garena_command", 0) in (0x100, 0x101)):
+                raise
             if route is not None or not proxy:
                 raise
             trace_event('retry', stage='TCP_PROXY_FALLBACK')
