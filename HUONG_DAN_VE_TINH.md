@@ -369,8 +369,8 @@ pip install cryptography
 - Kiểm tra đã gửi acc (tạo job) trên master chưa
 
 ### ⚠️ Xác nhận lỗi đăng nhập TCP
-- Mọi từ chối tại `LOGIN_PREPARE 0x100` hoặc `LOGIN 0x101` đều phải được xác nhận cùng bước và cùng mã qua hai lần liên tiếp mới thành `FAIL / Không thể log`.
-- Từ chối tại `LOGIN_PREPARE 0x100` chưa khẳng định sai mật khẩu, nhưng cùng mã qua hai lần liên tiếp vẫn là `FAIL / Không thể log` vì tài khoản không thể đi tiếp.
+- Mã `105` tại `LOGIN_PREPARE 0x100` hoặc `LOGIN 0x101` chỉ thành `FAIL / Không thể log` sau **3 lần liên tiếp**; không phải kết luận sai mật khẩu. Có thể đếm qua cả hai bước.
+- Mã khác, timeout, rate limit hoặc kết quả khác làm đứt chuỗi `105`; dừng trước lần thứ ba không chốt lỗi. Giữ nguyên `LOGIN/code 3`: hai lần liên tiếp thành `FAIL / Không thể log`; các từ chối khác hết lượt vẫn `CHƯA THỂ CHECK`.
 - Rate limit chỉ được ghi nhận khi có tín hiệu rõ như HTTP 429 hoặc thông báo rate limit/throttling.
 - Sau lần check đầu, mỗi tài khoản chưa thể kết luận được retry tối đa 3 lần (tổng 4 lượt).
 - Nếu xuất hiện nhiều phản hồi nhanh: tăng `START_GAP` lên 3-5s và giảm `WORKERS`.

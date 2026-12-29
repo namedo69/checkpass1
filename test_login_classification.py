@@ -23,12 +23,27 @@ class LoginClassificationTests(unittest.TestCase):
 
     def test_generic_refusals_remain_uncheckable_after_four_attempts(self):
         for command in (0x100, 0x101):
-            for code in ((1, 3, 105) if command == 0x100 else (1, 5)):
+            for code in ((1, 3, 141, 201, 1050) if command == 0x100 else (1, 5, 141, 201, 1050)):
                 with self.subTest(command=command, code=code):
                     row, count = self.run_account([refused(command, code)] * 4)
                     self.assertEqual(count, 4)
                     self.assertEqual(row['status'], 'CHƯA THỂ CHECK')
                     self.assertEqual(row['result_type'], 'Chưa thể check')
+
+    def test_code_105_requires_three_consecutive_refusals(self):
+        for command in (0x100, 0x101):
+            row, count = self.run_account([refused(command, 105)] * 3)
+            self.assertEqual(count, 3)
+            self.assertEqual(row['status'], 'FAIL')
+            self.assertEqual(row['result_type'], 'Không thể log')
+            self.assertEqual(row['login_rejection_confirmations'], '3')
+
+    def test_code_105_timeout_breaks_sequence(self):
+        row, count = self.run_account([refused(0x100, 105), TimeoutError('offline'),
+                                       refused(0x100, 105), refused(0x100, 105)])
+        self.assertEqual(count, 4)
+        self.assertEqual(row['status'], 'CHƯA THỂ CHECK')
+        self.assertEqual(row['login_rejection_confirmations'], '2')
 
     def test_grant_error_is_final_without_retry(self):
         for evidence in (

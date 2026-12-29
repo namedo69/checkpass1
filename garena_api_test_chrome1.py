@@ -1972,6 +1972,7 @@ REQUIRED_KIENTUONG_LABEL = "Kiện Tướng"
 BATCH_MAX_RETRIES = 3
 BATCH_MAX_ATTEMPTS = 1 + BATCH_MAX_RETRIES
 BATCH_LOGIN_REJECTION_CONFIRMATIONS = 2
+BATCH_LOGIN_105_CONFIRMATIONS = 3
 BATCH_ROW_DEADLINE_SECONDS = 300.0
 BATCH_MAX_REQUEST_TIMEOUT = 8.0
 
@@ -1987,6 +1988,21 @@ def batch_login_rejected_permanently(result: Any) -> bool:
         and not tcp.get("ok")
         and tcp.get("rejection_command") == 0x101
         and tcp.get("rejection_result") == 3
+        and not batch_rate_limit_suspected(result)
+    )
+
+
+def batch_login_105_rejected(result: Any) -> bool:
+    """Code 105 is an operational login failure, not proof of a bad password."""
+    if not isinstance(result, dict):
+        return False
+    tcp = result.get("tcp") or {}
+    return bool(
+        tcp.get("credential_rejected")
+        and not tcp.get("ok")
+        and not tcp.get("uid")
+        and tcp.get("rejection_command") in (0x100, 0x101)
+        and tcp.get("rejection_result") == 105
         and not batch_rate_limit_suspected(result)
     )
 
@@ -2234,8 +2250,11 @@ def batch_check_one(
                 }.get(rejection_command, f"0x{rejection_command:X}")
                 row["last_tcp_rejection_result"] = str(rejection_result)
             if not rate_limit_suspected:
-                if batch_login_rejected_permanently(current_result):
-                    signature = (rejection_command, rejection_result)
+                code_105_rejected = batch_login_105_rejected(current_result)
+                if code_105_rejected or batch_login_rejected_permanently(current_result):
+                    # Consecutive code 105 refusals count across PREPARE/LOGIN,
+                    # but never mix with the separate LOGIN/code 3 sequence.
+                    signature = (0, 105) if code_105_rejected else (rejection_command, rejection_result)
                     if signature == login_rejection_signature:
                         login_rejection_confirmations += 1
                     else:
@@ -2244,7 +2263,11 @@ def batch_check_one(
                     row["login_rejection_confirmations"] = str(
                         login_rejection_confirmations
                     )
-                    if login_rejection_confirmations >= BATCH_LOGIN_REJECTION_CONFIRMATIONS:
+                    required_confirmations = (
+                        BATCH_LOGIN_105_CONFIRMATIONS if code_105_rejected
+                        else BATCH_LOGIN_REJECTION_CONFIRMATIONS
+                    )
+                    if login_rejection_confirmations >= required_confirmations:
                         login_rejected = True
                         break
                 else:
@@ -2427,9 +2450,9 @@ def batch_check_one(
             errors.append(attempt_error)
         if retry_stopped:
             errors.append("đã dừng trước lần kiểm tra lại")
-        # Generic TCP refusals (including LOGIN_PREPARE) cannot prove invalid
-        # credentials. Only independently verified credential-invalid evidence
-        # may become FAIL; all other uncertain failures remain retryable.
+        # Three consecutive LOGIN/PREPARE code 105 refusals are a user-selected
+        # operational failure bucket, not evidence of an incorrect password.
+        # Other generic refusals stay retryable; LOGIN/code 3 keeps its rule.
         tcp_ok = bool(tcp_info.get("ok"))
         row["status"] = "OK" if tcp_ok else "CHƯA THỂ CHECK"
         if not player_complete and (grant_required or terminal_authorization(result)):
@@ -2452,7 +2475,7 @@ def batch_check_one(
             errors.insert(
                 0,
                 f"FALSE - {rejection_stage} bị từ chối cùng mã {rejection_code} "
-                f"qua {BATCH_LOGIN_REJECTION_CONFIRMATIONS} lần kiểm tra",
+                f"qua {login_rejection_confirmations} lần kiểm tra liên tiếp",
             )
             row["status"] = "FAIL"
             row["result_type"] = "Không thể log"
