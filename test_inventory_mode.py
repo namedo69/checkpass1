@@ -176,7 +176,8 @@ class InventoryReaderTests(unittest.TestCase):
         session = SimpleNamespace(values={'gold': 0, 'ruby': 23}, bag_known=False,
                                   authenticate=Mock(), connect=Mock(), close=Mock(),
                                   send_game=Mock(), receive_game=Mock(side_effect=TimeoutError))
-        result = inventory.read_inventory('offline', 'not-live', session_factory=lambda stop: session)
+        with patch.object(inventory, 'INVENTORY_MAX_ATTEMPTS', 1):
+            result = inventory.read_inventory('offline', 'not-live', session_factory=lambda stop: session)
         self.assertEqual(result['inventory_status'], 'partial')
         self.assertEqual(result['gold'], 0)
         self.assertIsNone(result['gts'])

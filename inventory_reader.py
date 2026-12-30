@@ -7,6 +7,9 @@ CHECK_MODES = ('ban', 'ban_inventory')
 INVENTORY_FIELDS = ('gts', 'gs', 'gold', 'ruby')
 INVENTORY_STATUSES = ('ok', 'partial', 'unavailable', 'skipped', 'stopped')
 ITEM_IDS = {'gts': 11005180, 'gs': 11001396}
+INVENTORY_MAX_ATTEMPTS = 3
+INVENTORY_ATTEMPT_SECONDS = 30
+INVENTORY_RETRY_DELAYS = (2, 4)
 
 
 def _trace_failure(stage, error=None):
@@ -25,7 +28,33 @@ def _trace_failure(stage, error=None):
         auth_stage = getattr(error, 'auth_stage', None)
         if auth_stage in ('resolve', 'connect', 'prepare', 'login', 'oauth', 'sale', 'msdk', 'game_login'):
             fields['stage'] = stage + ':' + auth_stage
+        category = getattr(error, 'category', None)
+        if category in ('tls', 'timeout', 'connection', 'rejected', 'unknown', 'schema'):
+            fields['response_kind'] = category
     trace_event('inventory_failure', **fields)
+
+
+def _retryable_inventory_error(error):
+    """Retry transport failures, not invalid templates, TLS or explicit denials."""
+    import ssl
+    from requests.exceptions import SSLError
+    if isinstance(error, (ssl.SSLError, SSLError)):
+        return False
+    category = getattr(error, 'category', None)
+    if category in ('tls', 'rejected', 'schema'):
+        return False
+    if type(getattr(error, 'code', None)) is int:
+        return False
+    retryable = getattr(error, 'retryable', None)
+    if category in ('timeout', 'connection'):
+        return retryable is not False
+    # Vendor sometimes returns an untyped failure without a stage/code. The
+    # bounded retry is intentional; never infer invalid credentials from it.
+    if category == 'unknown':
+        return True
+    if retryable is False:
+        return False
+    return isinstance(error, (TimeoutError, ConnectionError, OSError))
 
 
 @lru_cache(maxsize=1)
@@ -94,31 +123,36 @@ def make_session(stop):
     return ReadOnlySession()
 
 
-def read_inventory(account, password, stop_event=None, timeout=100, *, session_factory=None):
-    """Bounded sequential session exposing only fixed statuses and integer values."""
+def _read_inventory_attempt(account, password, stop_event, deadline, session_factory):
+    """One fresh session; return only validated values and a private retry flag."""
     values = {key: None for key in INVENTORY_FIELDS}
     local_stop = threading.Event()
     finished = threading.Event()
     session = None
     stage = 'runtime'
-    deadline = time.monotonic() + min(100, max(1, timeout))
+    retryable = False
+    watcher = None
 
     def watch():
         while not finished.wait(0.1):
             if (stop_event is not None and stop_event.is_set()) or time.monotonic() >= deadline:
                 local_stop.set()
-                session.close()
+                try:
+                    session.close()
+                except Exception:
+                    pass
                 return
 
     try:
         if stop_event is not None and stop_event.is_set():
-            return {**values, 'inventory_status': 'stopped'}
+            return {**values, 'inventory_status': 'stopped'}, False
         if session_factory is None and not runtime_available():
             _trace_failure(stage)
-            return {**values, 'inventory_status': 'unavailable'}
+            return {**values, 'inventory_status': 'unavailable'}, False
         stage = 'session'
         session = (session_factory or make_session)(local_stop)
-        threading.Thread(target=watch, name='inventory-deadline', daemon=True).start()
+        watcher = threading.Thread(target=watch, name='inventory-deadline', daemon=True)
+        watcher.start()
         stage = 'authenticate'
         session.authenticate(account, password)
         if not local_stop.is_set():
@@ -131,22 +165,69 @@ def read_inventory(account, password, stop_event=None, timeout=100, *, session_f
         while not local_stop.is_set() and not session.bag_known and time.monotonic() < deadline:
             stage = 'bag_receive'
             session.receive_game(deadline)
+        if local_stop.is_set() and not (stop_event is not None and stop_event.is_set()):
+            retryable = True
     except Exception as error:
         # Vendor/server messages can contain credentials or tokens.
         _trace_failure(stage, error)
+        retryable = _retryable_inventory_error(error) or (
+            local_stop.is_set() and time.monotonic() >= deadline)
     finally:
         finished.set()
         if session is not None:
             for key, value in session.values.items():
                 if key in values and type(value) is int and value >= 0:
                     values[key] = value
-            session.close()
+            try:
+                session.close()
+            except Exception:
+                # Cleanup failure cannot erase already validated inventory.
+                _trace_failure('close')
             session.identity = None
             session.cipher = None
+        if watcher is not None:
+            watcher.join(timeout=0.5)
     status = ('stopped' if stop_event is not None and stop_event.is_set() else
               'ok' if all(value is not None for value in values.values()) else
               'partial' if any(value is not None for value in values.values()) else 'unavailable')
-    return {**values, 'inventory_status': status}
+    return {**values, 'inventory_status': status}, retryable
+
+
+def read_inventory(account, password, stop_event=None, timeout=100, *, session_factory=None):
+    """At most three read-only attempts under one shared 100-second budget.
+
+    Keep the best single snapshot (including verified zeros), never add counts
+    across sessions or change the independently established ban conclusion.
+    """
+    from satellite_log_view import trace_event
+    deadline = time.monotonic() + min(100, max(1, timeout))
+    best = {**{key: None for key in INVENTORY_FIELDS}, 'inventory_status': 'unavailable'}
+    wait_event = stop_event if stop_event is not None else threading.Event()
+    for attempt in range(1, INVENTORY_MAX_ATTEMPTS + 1):
+        if wait_event.is_set():
+            best['inventory_status'] = 'stopped'
+            break
+        if time.monotonic() >= deadline:
+            break
+        result, retryable = _read_inventory_attempt(account, password, stop_event,
+            min(deadline, time.monotonic() + INVENTORY_ATTEMPT_SECONDS), session_factory)
+        known = lambda row: sum(row[key] is not None for key in INVENTORY_FIELDS)
+        if known(result) >= known(best):
+            best = result
+        trace_event('inventory_attempt_result', attempt=attempt, status=result['inventory_status'])
+        if result['inventory_status'] == 'stopped' or wait_event.is_set():
+            best['inventory_status'] = 'stopped'
+            break
+        if result['inventory_status'] == 'ok' or not retryable or attempt >= INVENTORY_MAX_ATTEMPTS:
+            break
+        delay = INVENTORY_RETRY_DELAYS[attempt - 1]
+        if time.monotonic() + delay >= deadline:
+            break
+        trace_event('inventory_retry', attempt=attempt + 1, retry_seconds=delay)
+        if wait_event.wait(delay):
+            best['inventory_status'] = 'stopped'
+            break
+    return best
 
 
 def enrich_row(row, credential, stop_event):

@@ -33,12 +33,12 @@ class InventoryDiagnosticsTests(unittest.TestCase):
         def authenticate(*args):
             raise TimeoutError('SECRET')
         session = SimpleNamespace(values={}, authenticate=authenticate, close=closed.set)
-        with patch('satellite_log_view.trace_event') as trace:
+        with patch('satellite_log_view.trace_event') as trace, patch.object(inventory, 'INVENTORY_MAX_ATTEMPTS', 1):
             result = inventory.read_inventory('not-live', 'SECRET', session_factory=lambda _: session)
         self.assertTrue(closed.is_set())
         self.assertEqual(result['inventory_status'], 'unavailable')
         self.assertTrue(all(result[k] is None for k in inventory.INVENTORY_FIELDS))
-        self.assertEqual(trace.call_args.kwargs, {'stage': 'authenticate', 'error_class': 'TimeoutError'})
+        self.assertEqual(trace.call_args_list[0].kwargs, {'stage': 'authenticate', 'error_class': 'TimeoutError'})
         self.assertNotIn('SECRET', json.dumps(result) + str(trace.call_args))
 
     def test_runtime_failure_is_distinguished(self):
@@ -46,7 +46,7 @@ class InventoryDiagnosticsTests(unittest.TestCase):
                 patch('satellite_log_view.trace_event') as trace:
             result = inventory.read_inventory('not-live', 'SECRET')
         self.assertEqual(result['inventory_status'], 'unavailable')
-        self.assertEqual(trace.call_args.kwargs, {'stage': 'runtime'})
+        self.assertEqual(trace.call_args_list[0].kwargs, {'stage': 'runtime'})
 
 
 if __name__ == '__main__':
