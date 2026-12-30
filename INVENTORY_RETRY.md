@@ -2,7 +2,7 @@
 
 - Check ban vẫn chạy như trước. Chỉ sau OK / Bình thường và mode ban_inventory
   mới chạy bộ đọc; retry vật phẩm không gọi lại check ban hay tạo job/thanh toán.
-- Tối đa 10 lần tổng cộng (lần đầu + 9 lần thử lại), nghỉ 2 giây sau lần đầu,
+- Tối đa 25 lần tổng cộng (lần đầu + 24 lần thử lại), nghỉ 2 giây sau lần đầu,
   các lần sau nghỉ 4 giây.
 - Không giới hạn tổng thời gian retry; watchdog mỗi phiên vẫn 30 giây.
   Tham số timeout nếu truyền chỉ giới hạn từng phiên, không giới hạn toàn chuỗi.

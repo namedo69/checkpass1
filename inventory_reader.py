@@ -7,7 +7,7 @@ CHECK_MODES = ('ban', 'ban_inventory')
 INVENTORY_FIELDS = ('gts', 'gs', 'gold', 'ruby')
 INVENTORY_STATUSES = ('ok', 'partial', 'unavailable', 'skipped', 'stopped')
 ITEM_IDS = {'gts': 11005180, 'gs': 11001396}
-INVENTORY_MAX_ATTEMPTS = 10
+INVENTORY_MAX_ATTEMPTS = 25
 INVENTORY_ATTEMPT_SECONDS = 30
 INVENTORY_RETRY_DELAYS = (2, 4)
 
@@ -194,7 +194,7 @@ def _read_inventory_attempt(account, password, stop_event, deadline, session_fac
 
 
 def read_inventory(account, password, stop_event=None, timeout=None, *, session_factory=None):
-    """At most ten read-only attempts, with no overall elapsed-time deadline.
+    """At most 25 read-only attempts, with no overall elapsed-time deadline.
 
     Keep the best single snapshot (including verified zeros), never add counts
     across sessions or change the independently established ban conclusion.
