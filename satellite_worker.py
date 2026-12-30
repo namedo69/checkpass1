@@ -195,7 +195,9 @@ class _Client:
             raise RuntimeError(f"không kết nối được tổng bộ: {exc.reason}") from exc
 
     def claim(self) -> dict:
+        from inventory_reader import runtime_available
         return self._request(CLAIM_ENDPOINT, {
+            "check_modes": ["ban", "ban_inventory"] if runtime_available() else ["ban"],
             "satellite_id": SATELLITE_ID,
             "lease_minutes": LEASE_MINUTES,
             "uplv_chunk_protocol": 1,
@@ -238,7 +240,9 @@ class _Health(BaseHTTPRequestHandler):
         if urllib.parse.urlsplit(self.path).path == '/api/logs':
             worker_logs(self, SATELLITE_CONTROL_TOKEN)
             return
+        from inventory_reader import runtime_available
         self._send_json(HTTPStatus.OK, {
+            "check_modes": ["ban", "ban_inventory"] if runtime_available() else ["ban"],
             "ok": True,
             "role": "satellite",
             "service_type": SERVICE_TYPE,
@@ -315,6 +319,10 @@ def _process_chunk(client: _Client, tcp_module: Any, claim: dict, stop_event: th
                    account_executor=None, on_submitted=None) -> None:
     """Xử lý 1 chunk trong thread riêng."""
     chunk_id = int(claim["chunk_id"])
+    check_mode = claim.get("check_mode", "ban")
+    if check_mode not in ("ban", "ban_inventory"):
+        client.release(chunk_id)
+        return
     accounts = list(claim.get("accounts") or [])
     # Proxy list từ master admin — vệ tinh chọn ngẫu nhiên mỗi lần login
     tcp_proxy_list = str(claim.get("tcp_proxy_list") or "").strip()
@@ -341,7 +349,8 @@ def _process_chunk(client: _Client, tcp_module: Any, claim: dict, stop_event: th
         parts = re.split(r"[|:]", raw_str)
         account = parts[0].strip() if parts else ""
         password = parts[1].strip() if len(parts) >= 2 else ""
-        credentials.append(api_test.BatchAccount(index, account, password, chunk_id=str(chunk_id)))
+        credentials.append(api_test.BatchAccount(index, account, password, chunk_id=str(chunk_id),
+                                                 check_mode=check_mode))
 
     try:
         buffer = []
@@ -641,6 +650,9 @@ def main() -> int:
     # Self-ping để Render Free Web Service không spin down
     ping_thread = threading.Thread(target=_self_ping_loop, daemon=True, name="self-ping")
     ping_thread.start()
+    # Provision before any claims; health remains available during downloads.
+    from satellite_runtime_bootstrap import ensure_inventory_runtime
+    ensure_inventory_runtime()
     _worker_loop()
     return 0
 

@@ -28,3 +28,4 @@ auth-proxy-state.json.tmp
 master-proxy.env.disabled
 uplv_runtime/**/_data/
 !uplv_runtime/pve_runtime/vendor/*.pyc
+!inventory_runtime/account_runtime/vendor/*.pyc

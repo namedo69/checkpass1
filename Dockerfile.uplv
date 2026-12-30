@@ -12,4 +12,7 @@ RUN python -B -c "from pathlib import Path; [compile(p.read_bytes(), str(p), 'ex
 # Offline smoke check: import the normal worker and verify the TCP source hash.
 RUN python -B -c "import runpy; runpy.run_path('service-litesel.py'); import satellite_worker as w; assert w.SERVICE_TYPE == 'normal' and w.CLAIM_ENDPOINT == '/api/claim'; w.tcp_ui.load_verified_tcp_module()"
 EXPOSE 8765
+COPY inventory_reader.py satellite_runtime_bootstrap.py ./
+COPY inventory_runtime/ ./inventory_runtime/
+
 CMD ["python", "-B", "service-litesel.py"]

@@ -1,0 +1,11 @@
+.git
+backups
+**/__pycache__
+**/.env
+**/accounts*.txt
+*.db
+*.db-shm
+*.db-wal
+skin_cards_output
+uplv_runtime
+buff_like

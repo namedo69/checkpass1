@@ -1,0 +1,12 @@
+{
+  "python": [
+    3,
+    14
+  ],
+  "files": {
+    "garena_auth.pyc": "625e246ae31e8879ea5d0b590f512c5094288ef57b1d7aec412b94789f832dbb",
+    "msdk_auth.pyc": "f2ca82c6d3df955710d3bb1ddc7d309cbc1ea6c670b66ec1c61355f1bacc63ae",
+    "proxy_support.pyc": "b9ada6947cfb8405eba5a2132399ab9fd2fbfe80fa6ac2fc98dc1a1f277e4b60",
+    "protocol_config.json": "e14717c617765b3582491cb629bc61fa104b398f4071974180dcc1b833963770"
+  }
+}

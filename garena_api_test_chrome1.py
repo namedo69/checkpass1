@@ -1923,6 +1923,7 @@ class BatchAccount:
     account: str
     password: str
     chunk_id: str = ''
+    check_mode: str = 'ban'
 
 
 def batch_yes_no(value: Any) -> str:
@@ -1953,12 +1954,23 @@ BATCH_FIELDNAMES = [
     "kientuong_failure_stage", "kientuong_http_status", "kientuong_failure_reason",
 ]
 BATCH_BAN_FIELDNAMES = ["banTime", "unbanTime"]
+BATCH_INVENTORY_FIELDNAMES = ["check_mode", "gts", "gs", "gold", "ruby", "inventory_status"]
+BATCH_FIELDNAMES += BATCH_INVENTORY_FIELDNAMES
 
 
 def public_batch_row(row: dict[str, Any]) -> dict[str, str]:
     """Return only fields safe for UI, CSV, history APIs and persistence."""
 
-    public = {field: str(row.get(field, "") or "") for field in BATCH_FIELDNAMES}
+    public = {field: str(row[field]) if row.get(field) is not None else ""
+              for field in BATCH_FIELDNAMES}
+    from inventory_reader import INVENTORY_FIELDS, INVENTORY_STATUSES
+    for field in INVENTORY_FIELDS:
+        value = public[field]
+        public[field] = value if value.isascii() and value.isdecimal() and len(value) <= 20 else ""
+    if public['inventory_status'] not in INVENTORY_STATUSES:
+        public['inventory_status'] = ''
+    if public['check_mode'] not in ('ban', 'ban_inventory'):
+        public['check_mode'] = ''
     public["registerDate"] = public["registerDate"].split(" ", 1)[0]
     player_status = public["player_status"].casefold()
     if "khóa" in player_status or "ban" in player_status:
@@ -2205,6 +2217,8 @@ def batch_check_one(
         "_special": "",
     }
     if not gate.wait(stop_event):
+        if getattr(credential, 'check_mode', 'ban') == 'ban_inventory':
+            row.update(check_mode='ban_inventory', inventory_status='stopped')
         credential.password = ""
         row.pop("error", None)
         return row
@@ -2548,7 +2562,12 @@ def batch_check_one(
     row["tcp_oauth_failure_detail"] = detail if detail in TCP_OAUTH_FAILURE_DETAILS else ""
     if attempt_count and not kientuong_info_found:
         row["_special"] = "1"
-    credential.password = ""
+    try:
+        from inventory_reader import enrich_row
+        enrich_row(row, credential, stop_event)
+        row["elapsed_ms"] = str(round((time.monotonic() - started) * 1000))
+    finally:
+        credential.password = ""
     # Free-form error text may contain server details; only safe numeric/stage
     # diagnostics from BATCH_FIELDNAMES are exposed and persisted.
     row.pop("error", None)

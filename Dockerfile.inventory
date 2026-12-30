@@ -1,0 +1,11 @@
+FROM python:3.14-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MALLOC_ARENA_MAX=2
+WORKDIR /app
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+COPY garena_api_test_chrome1.py garena_api_test_chrome.py garena_tcp_login_chrome.py garena_tcp.py ./
+COPY garena_tcp_rate_limit_probe.py export_dates.py db.py kientuong_auth.py garena_http_gate.py ./
+COPY satellite_worker.py satellite_log_view.py service-litesel.py inventory_reader.py satellite_runtime_bootstrap.py ./
+COPY inventory_runtime/ ./inventory_runtime/
+RUN python -B -c "import inventory_reader; assert inventory_reader.runtime_available(), 'Inventory runtime validation failed'"
+CMD ["python", "-B", "service-litesel.py"]
