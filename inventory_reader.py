@@ -31,12 +31,14 @@ def make_session(stop):
     from inventory_runtime.account_session import AccountSession
     from inventory_runtime.balances import decode_balances
     from inventory_runtime.core_reconstruction.reward_codec import read_inventory
+    from inventory_runtime.login_profile import inventory_login_config
 
     class ReadOnlySession(AccountSession):
         ALLOWED = frozenset({1002, 1041, 1108, 1261, 5307})
 
         def __init__(self):
             super().__init__(stop)
+            self.config = inventory_login_config(self.config)
             self.values = {key: None for key in INVENTORY_FIELDS}
             self.bag_known = False
             self.received_count = 0
