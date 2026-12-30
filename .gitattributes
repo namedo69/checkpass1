@@ -1,2 +1,4 @@
 # The runtime manifest hashes exact bytes; disable line-ending conversion.
 uplv_runtime/** -text
+# Inventory vendor hashes require byte-exact checkouts.
+inventory_runtime/** -text
