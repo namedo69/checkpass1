@@ -9,6 +9,25 @@ INVENTORY_STATUSES = ('ok', 'partial', 'unavailable', 'skipped', 'stopped')
 ITEM_IDS = {'gts': 11005180, 'gs': 11001396}
 
 
+def _trace_failure(stage, error=None):
+    """Only bounded categories/numeric codes; never vendor text or identities."""
+    from satellite_log_view import trace_event
+    fields = {'stage': stage}
+    if error is not None:
+        known = {'AuthenticationError', 'LoginRejected', 'GameLoginRestricted',
+                 'TimeoutError', 'ConnectionError', 'OSError', 'ValueError',
+                 'RuntimeError', 'Stopped', 'SSLError'}
+        name = type(error).__name__
+        fields['error_class'] = name if name in known else 'OtherError'
+        code = getattr(error, 'code', None)
+        if type(code) is int and -(2**31) <= code < 2**32:
+            fields['code'] = code
+        auth_stage = getattr(error, 'auth_stage', None)
+        if auth_stage in ('resolve', 'connect', 'prepare', 'login', 'oauth', 'sale', 'msdk', 'game_login'):
+            fields['stage'] = stage + ':' + auth_stage
+    trace_event('inventory_failure', **fields)
+
+
 @lru_cache(maxsize=1)
 def runtime_available():
     """Validate imports/vendor hashes without an account or a network call."""
@@ -81,6 +100,7 @@ def read_inventory(account, password, stop_event=None, timeout=100, *, session_f
     local_stop = threading.Event()
     finished = threading.Event()
     session = None
+    stage = 'runtime'
     deadline = time.monotonic() + min(100, max(1, timeout))
 
     def watch():
@@ -94,20 +114,26 @@ def read_inventory(account, password, stop_event=None, timeout=100, *, session_f
         if stop_event is not None and stop_event.is_set():
             return {**values, 'inventory_status': 'stopped'}
         if session_factory is None and not runtime_available():
+            _trace_failure(stage)
             return {**values, 'inventory_status': 'unavailable'}
+        stage = 'session'
         session = (session_factory or make_session)(local_stop)
         threading.Thread(target=watch, name='inventory-deadline', daemon=True).start()
+        stage = 'authenticate'
         session.authenticate(account, password)
         if not local_stop.is_set():
+            stage = 'lobby'
             session.connect()
         if not local_stop.is_set() and not session.bag_known:
+            stage = 'bag_query'
             # Verified read-only bag query from the handoff reference.
             session.send_game(1108, b'\0')
         while not local_stop.is_set() and not session.bag_known and time.monotonic() < deadline:
+            stage = 'bag_receive'
             session.receive_game(deadline)
-    except Exception:
+    except Exception as error:
         # Vendor/server messages can contain credentials or tokens.
-        pass
+        _trace_failure(stage, error)
     finally:
         finished.set()
         if session is not None:
