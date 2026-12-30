@@ -40,10 +40,10 @@ class InventoryRetryTests(unittest.TestCase):
         self.assertEqual(len(retries), 1)
         self.assertNotIn('PRIVATE', str(self.trace.call_args_list))
 
-    def test_persistent_transport_failure_stops_after_three(self):
+    def test_persistent_transport_failure_stops_after_ten(self):
         factory = Mock(side_effect=lambda _: self.session(ConnectionError('PRIVATE')))
         result = inventory.read_inventory('offline', 'PRIVATE', session_factory=factory)
-        self.assertEqual(factory.call_count, 3)
+        self.assertEqual(factory.call_count, 10)
         self.assertEqual(result['inventory_status'], 'unavailable')
         self.assertTrue(all(result[k] is None for k in inventory.INVENTORY_FIELDS))
 
@@ -51,9 +51,9 @@ class InventoryRetryTests(unittest.TestCase):
         from inventory_runtime.account_session import AuthenticationError
         from inventory_runtime.core_reconstruction.lobby_session import LoginRejected
         from requests.exceptions import SSLError
-        errors = [(AuthenticationError('unknown'), 3),
-                  (AuthenticationError('timeout', retryable=True), 3),
-                  (AuthenticationError('connection', retryable=True), 3),
+        errors = [(AuthenticationError('unknown'), 10),
+                  (AuthenticationError('timeout', retryable=True), 10),
+                  (AuthenticationError('connection', retryable=True), 10),
                   (AuthenticationError('timeout', retryable=False), 1),
                   (AuthenticationError('rejected', code=3), 1),
                   (AuthenticationError('tls'), 1), (AuthenticationError('schema'), 1),
@@ -68,7 +68,7 @@ class InventoryRetryTests(unittest.TestCase):
 
     def test_best_partial_snapshot_survives_later_failure_without_summing(self):
         sessions = [self.session(TimeoutError(), {'gts': 0, 'gs': 2, 'gold': 6}),
-                    self.session(TimeoutError(), {'ruby': 8}), self.session(TimeoutError())]
+                    self.session(TimeoutError(), {'ruby': 8})] + [self.session(TimeoutError()) for _ in range(8)]
         result = inventory.read_inventory('offline', 'PRIVATE', session_factory=Mock(side_effect=sessions))
         self.assertEqual(result, {'gts': 0, 'gs': 2, 'gold': 6, 'ruby': None, 'inventory_status': 'partial'})
 
@@ -84,12 +84,39 @@ class InventoryRetryTests(unittest.TestCase):
         self.assertEqual(result['inventory_status'], 'stopped')
         self.assertEqual(result['gold'], 0)
 
-    def test_total_budget_prevents_extra_attempt_or_long_backoff(self):
-        factory = Mock(return_value=self.session(TimeoutError()))
-        with patch.object(inventory, 'INVENTORY_RETRY_DELAYS', (2, 4)):
-            result = inventory.read_inventory('offline', 'PRIVATE', timeout=1, session_factory=factory)
-        self.assertEqual(factory.call_count, 1)
-        self.assertEqual(result['inventory_status'], 'unavailable')
+    def test_no_total_deadline_even_past_100_seconds_and_tenth_attempt_succeeds(self):
+        clock = [0]
+        unknown = {**{key: None for key in inventory.INVENTORY_FIELDS}, 'inventory_status': 'unavailable'}
+        deadlines = []
+        def attempt(account, password, stop, deadline, factory):
+            deadlines.append(deadline)
+            clock[0] += 30
+            return (({**self.complete().values, 'inventory_status': 'ok'}, False)
+                    if len(deadlines) == 10 else (unknown, True))
+        with patch.object(inventory.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(inventory, '_read_inventory_attempt', side_effect=attempt):
+            result = inventory.read_inventory('offline', 'PRIVATE')
+        self.assertEqual(len(deadlines), 10)
+        self.assertEqual(clock[0], 300)
+        self.assertEqual(deadlines, list(range(30, 301, 30)))
+        self.assertEqual(result['inventory_status'], 'ok')
+
+    def test_explicit_timeout_is_per_attempt_not_total(self):
+        unknown = {**{key: None for key in inventory.INVENTORY_FIELDS}, 'inventory_status': 'unavailable'}
+        with patch.object(inventory, '_read_inventory_attempt', return_value=(unknown, True)) as attempt, \
+                patch.object(inventory.time, 'monotonic', return_value=1000):
+            inventory.read_inventory('offline', 'PRIVATE', timeout=1)
+        self.assertEqual(attempt.call_count, 10)
+        self.assertTrue(all(call.args[3] == 1001 for call in attempt.call_args_list))
+
+    def test_backoff_stays_capped_at_four_seconds(self):
+        stop = threading.Event()
+        factory = Mock(side_effect=lambda _: self.session(TimeoutError()))
+        with patch.object(inventory, 'INVENTORY_RETRY_DELAYS', (2, 4)), \
+                patch.object(stop, 'wait', return_value=False) as wait:
+            inventory.read_inventory('offline', 'PRIVATE', stop, session_factory=factory)
+        self.assertEqual(factory.call_count, 10)
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [2] + [4] * 8)
 
     def test_attempt_timeout_closes_session_before_retry(self):
         closed = threading.Event()

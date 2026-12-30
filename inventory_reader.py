@@ -7,7 +7,7 @@ CHECK_MODES = ('ban', 'ban_inventory')
 INVENTORY_FIELDS = ('gts', 'gs', 'gold', 'ruby')
 INVENTORY_STATUSES = ('ok', 'partial', 'unavailable', 'skipped', 'stopped')
 ITEM_IDS = {'gts': 11005180, 'gs': 11001396}
-INVENTORY_MAX_ATTEMPTS = 3
+INVENTORY_MAX_ATTEMPTS = 10
 INVENTORY_ATTEMPT_SECONDS = 30
 INVENTORY_RETRY_DELAYS = (2, 4)
 
@@ -193,24 +193,24 @@ def _read_inventory_attempt(account, password, stop_event, deadline, session_fac
     return {**values, 'inventory_status': status}, retryable
 
 
-def read_inventory(account, password, stop_event=None, timeout=100, *, session_factory=None):
-    """At most three read-only attempts under one shared 100-second budget.
+def read_inventory(account, password, stop_event=None, timeout=None, *, session_factory=None):
+    """At most ten read-only attempts, with no overall elapsed-time deadline.
 
     Keep the best single snapshot (including verified zeros), never add counts
     across sessions or change the independently established ban conclusion.
+    timeout, if supplied, limits each session, not the complete retry sequence.
     """
     from satellite_log_view import trace_event
-    deadline = time.monotonic() + min(100, max(1, timeout))
+    attempt_seconds = (INVENTORY_ATTEMPT_SECONDS if timeout is None else
+                       min(INVENTORY_ATTEMPT_SECONDS, max(1, timeout)))
     best = {**{key: None for key in INVENTORY_FIELDS}, 'inventory_status': 'unavailable'}
     wait_event = stop_event if stop_event is not None else threading.Event()
     for attempt in range(1, INVENTORY_MAX_ATTEMPTS + 1):
         if wait_event.is_set():
             best['inventory_status'] = 'stopped'
             break
-        if time.monotonic() >= deadline:
-            break
         result, retryable = _read_inventory_attempt(account, password, stop_event,
-            min(deadline, time.monotonic() + INVENTORY_ATTEMPT_SECONDS), session_factory)
+            time.monotonic() + attempt_seconds, session_factory)
         known = lambda row: sum(row[key] is not None for key in INVENTORY_FIELDS)
         if known(result) >= known(best):
             best = result
@@ -220,9 +220,7 @@ def read_inventory(account, password, stop_event=None, timeout=100, *, session_f
             break
         if result['inventory_status'] == 'ok' or not retryable or attempt >= INVENTORY_MAX_ATTEMPTS:
             break
-        delay = INVENTORY_RETRY_DELAYS[attempt - 1]
-        if time.monotonic() + delay >= deadline:
-            break
+        delay = INVENTORY_RETRY_DELAYS[min(attempt - 1, len(INVENTORY_RETRY_DELAYS) - 1)]
         trace_event('inventory_retry', attempt=attempt + 1, retry_seconds=delay)
         if wait_event.wait(delay):
             best['inventory_status'] = 'stopped'

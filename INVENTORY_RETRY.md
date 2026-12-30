@@ -2,8 +2,11 @@
 
 - Check ban vẫn chạy như trước. Chỉ sau OK / Bình thường và mode ban_inventory
   mới chạy bộ đọc; retry vật phẩm không gọi lại check ban hay tạo job/thanh toán.
-- Tối đa 3 lần tổng cộng (lần đầu + 2 lần thử lại), nghỉ 2 rồi 4 giây.
-- Một budget chung tối đa 100 giây; watchdog mỗi phiên 30 giây. Dừng job thì
+- Tối đa 10 lần tổng cộng (lần đầu + 9 lần thử lại), nghỉ 2 giây sau lần đầu,
+  các lần sau nghỉ 4 giây.
+- Không giới hạn tổng thời gian retry; watchdog mỗi phiên vẫn 30 giây.
+  Tham số timeout nếu truyền chỉ giới hạn từng phiên, không giới hạn toàn chuỗi.
+  Dừng job thì
   ngừng cả phiên hiện tại lẫn thời gian nghỉ, không mở thêm phiên.
 - Timeout, mất kết nối hoặc lỗi xác thực chưa phân loại/không có mã từ chối:
   được thử lại. Từ chối có mã, TLS, sai schema/template và lỗi giải mã: không
