@@ -28,7 +28,23 @@ class InventoryLoginProfileTests(unittest.TestCase):
             self.assertEqual(new[offset:offset + 4], RESOURCE_WORD)
             self.assertEqual(new[:offset], old[:offset])
             self.assertEqual(new[offset + 4:], old[offset + 4:])
-        self.assertEqual(actual['verified_runtime']['resource_version'], '1.64.1.15')
+        self.assertEqual(actual['verified_runtime']['resource_version'], '1.64.1.16')
+        self.assertEqual(RESOURCE_WORD, bytes.fromhex('03000090'))
+        self.assertEqual(actual['verified_runtime']['resource_packed_version'], 50331792)
+
+    def test_previous_15_profile_is_updated_without_changing_other_bytes(self):
+        config = copy.deepcopy(self.config)
+        for key, offset in (('login_body', 4), ('reconnect_body', 8)):
+            data = bytearray(base64.b64decode(config[key]))
+            data[offset:offset + 4] = bytes.fromhex('0300008f')
+            config[key] = base64.b64encode(data).decode('ascii')
+        original = copy.deepcopy(config)
+        actual = inventory_login_config(config)
+        self.assertEqual(config, original)
+        for key, offset in (('login_body', 4), ('reconnect_body', 8)):
+            old, new = (base64.b64decode(c[key]) for c in (original, actual))
+            self.assertEqual(new[offset:offset + 4], bytes.fromhex('03000090'))
+            self.assertEqual(new[:offset] + new[offset + 4:], old[:offset] + old[offset + 4:])
 
     def test_idempotent(self):
         actual = inventory_login_config(self.config)
