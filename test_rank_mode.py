@@ -265,6 +265,91 @@ class RankReaderTests(unittest.TestCase):
         self.assertEqual(result['rank_status'], 'stopped')
         factory.assert_called_once()
 
+    def test_rank_lobby_91113_91117_retry_with_fresh_session_and_backoff(self):
+        from inventory_runtime.core_reconstruction.lobby_session import LoginRejected
+        for code in (91113, 91117):
+            for stage in ('connect', 'receive_game'):
+                with self.subTest(code=code, stage=stage):
+                    stop = threading.Event()
+                    first = self.session()
+                    getattr(first, stage).side_effect = LoginRejected('PRIVATE', code, retryable=False)
+                    second = self.session(result=decode_rank(packet()))
+                    def factory(local_stop):
+                        if not first.close.called:
+                            return first
+                        self.assertIsNone(first.identity)
+                        self.assertIsNone(first.cipher)
+                        return second
+                    with patch.object(stop, 'wait', return_value=False) as wait, \
+                            patch('satellite_log_view.trace_event'):
+                        result = rank_reader.read_rank('offline', 'PRIVATE', stop, session_factory=factory)
+                    self.assertEqual(result['rank_status'], 'ok')
+                    self.assertEqual(result['rank_stars'], '0')
+                    wait.assert_called_once_with(2)
+                    first.close.assert_called_once()
+                    second.close.assert_called_once()
+
+    def test_rank_lobby_exception_codes_do_not_change_auth_or_inventory(self):
+        from inventory_runtime.account_session import AuthenticationError
+        from inventory_runtime.core_reconstruction.lobby_session import LoginRejected
+        for code in (91113, 91117):
+            error = LoginRejected('PRIVATE', code, retryable=False)
+            self.assertFalse(inventory._retryable_inventory_error(error))
+            for stage in ('rank_runtime', 'rank_authenticate'):
+                self.assertFalse(rank_reader._retryable_rank_error(error, stage))
+            auth_error = AuthenticationError('rejected', stage='prepare', code=code)
+            self.assertFalse(rank_reader._retryable_rank_error(auth_error, 'rank_lobby'))
+        for code in (91121, 91126, 174, 3, None, '91113', True):
+            self.assertFalse(rank_reader._retryable_rank_error(
+                LoginRejected('PRIVATE', code, retryable=False), 'rank_lobby'))
+
+    def test_rank_lobby_exception_codes_exhaust_25_attempts_without_repeating_ban(self):
+        from inventory_runtime.core_reconstruction.lobby_session import LoginRejected
+        for code in (91113, 91117):
+            with self.subTest(code=code):
+                credential = api.BatchAccount(1, 'offline', 'PRIVATE', check_mode='ban_rank')
+                success = {'tcp': {'ok': True, 'uid': '123'}, 'apis': {'kientuong_player': {
+                    'ok': True, 'body': {'player': {'level': 20}}}}}
+                sessions = []
+                def factory(local_stop):
+                    if sessions:
+                        self.assertTrue(sessions[-1].close.called)
+                    session = self.session()
+                    session.connect.side_effect = LoginRejected('PRIVATE', code, retryable=False)
+                    sessions.append(session)
+                    return session
+                with patch.object(api, 'run_api_tests', return_value=success) as ban, \
+                        patch.object(inventory, 'runtime_available', return_value=True), \
+                        patch.object(inventory, 'INVENTORY_RETRY_DELAYS', (0, 0)), \
+                        patch.object(rank_reader, 'make_rank_session', side_effect=factory), \
+                        patch.object(inventory, 'read_inventory') as bag, patch('builtins.print'):
+                    row = api.batch_check_one(credential, None, 8, SimpleNamespace(wait=lambda _: True), threading.Event())
+                ban.assert_called_once()
+                bag.assert_not_called()
+                self.assertEqual(len(sessions), 25)
+                self.assertTrue(all(s.close.call_count == 1 for s in sessions))
+                self.assertEqual(row['status'], 'OK')
+                self.assertEqual(row['rank_status'], 'unavailable')
+                self.assertIsNone(row['rank_id'])
+                self.assertEqual(credential.password, '')
+
+    def test_stop_during_rank_lobby_code_backoff_prevents_relogin(self):
+        from inventory_runtime.core_reconstruction.lobby_session import LoginRejected
+        for code in (91113, 91117):
+            with self.subTest(code=code):
+                stop = threading.Event()
+                session = self.session()
+                session.connect.side_effect = LoginRejected('PRIVATE', code, retryable=False)
+                factory = Mock(return_value=session)
+                def wait(delay):
+                    stop.set()
+                    return True
+                with patch.object(stop, 'wait', side_effect=wait), patch('satellite_log_view.trace_event'):
+                    result = rank_reader.read_rank('offline', 'PRIVATE', stop, session_factory=factory)
+                factory.assert_called_once()
+                session.close.assert_called_once()
+                self.assertEqual(result['rank_status'], 'stopped')
+
     def test_exhausted_rank_retries_preserve_successful_ban_and_clear_password(self):
         credential = api.BatchAccount(1, 'offline', 'PRIVATE', check_mode='ban_rank')
         success = {'tcp': {'ok': True, 'uid': '123'}, 'apis': {'kientuong_player': {

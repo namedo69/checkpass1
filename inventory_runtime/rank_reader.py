@@ -5,6 +5,19 @@ import time
 from .rank import RANK_FIELDS, decode_rank, public_rank
 
 
+RETRYABLE_RANK_LOBBY_CODES = frozenset({91113, 91117})
+
+
+def _retryable_rank_error(error, stage):
+    """Rank-only lobby exceptions; authentication and inventory policy stay intact."""
+    from inventory_reader import _retryable_inventory_error
+    from .core_reconstruction.lobby_session import LoginRejected
+    if (stage in ('rank_lobby', 'rank_receive') and isinstance(error, LoginRejected)
+            and type(error.code) is int and error.code in RETRYABLE_RANK_LOBBY_CODES):
+        return True
+    return _retryable_inventory_error(error)
+
+
 def make_rank_session(stop):
     from inventory_reader import make_session
     session = make_session(stop, include_inventory=False)
@@ -23,7 +36,7 @@ def make_rank_session(stop):
 
 
 def _attempt(account, password, stop_event, deadline, session_factory):
-    from inventory_reader import runtime_available, _retryable_inventory_error, _trace_failure
+    from inventory_reader import runtime_available, _trace_failure
     local_stop, finished = threading.Event(), threading.Event()
     session, watcher = None, None
     result = {**dict.fromkeys(RANK_FIELDS), 'rank_status': 'unavailable'}
@@ -61,7 +74,7 @@ def _attempt(account, password, stop_event, deadline, session_factory):
         retryable = session.rank_result is None
     except Exception as error:
         _trace_failure(stage, error)
-        retryable = _retryable_inventory_error(error) or (
+        retryable = _retryable_rank_error(error, stage) or (
             local_stop.is_set() and time.monotonic() >= deadline)
     finally:
         finished.set()
@@ -86,10 +99,12 @@ def _attempt(account, password, stop_event, deadline, session_factory):
 def read_rank(account, password, stop_event=None, timeout=None, *, session_factory=None):
     """Use inventory's retry policy for rank only, never rerun a ban check.
 
-    The shared settings and error classifier intentionally match inventory:
+    Shared settings and transport-error policy intentionally match inventory:
     25 total attempts (not 25 retries), 30s per session, 2/4s backoff,
     no aggregate deadline, and interruptible Stop. A verified unranked result
     is complete too. Exhaustion leaves rank unknown, not the ban result failed.
+    Only rank lobby codes 91113/91117 additionally permit fresh-session retries;
+    other explicit denials and authentication errors retain the shared policy.
     """
     from inventory_reader import INVENTORY_MAX_ATTEMPTS, INVENTORY_ATTEMPT_SECONDS, INVENTORY_RETRY_DELAYS
     from satellite_log_view import trace_event

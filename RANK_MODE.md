@@ -19,14 +19,25 @@ separate option, not a new hero scan or combined inventory/rank mode.
   normal/VVIP share rules.
 - UI, TXT, XLSX and the public result whitelist include rank fields.
 - Retry optional reads at most 25 times, 30 seconds per session, delays 2/4s,
-  no total deadline; Stop interrupts the session/backoff. Explicit denials,
+  no total deadline; Stop interrupts the session/backoff. Except for the two
+  rank-lobby codes explicitly listed below, explicit denials,
   TLS errors, unknown schema/IDs and invalid templates are not cycled around.
 - Rank directly uses inventory's attempt count, session timeout, backoff and
-  retryable-error classifier. The three-account live probe used a diagnostic
+  retryable-error classifier, with one rank-only exception: lobby `LoginRejected`
+  codes **91113 and 91117** retry using a fresh session, within the same 25-total
+  attempt limit. This exception applies only to lobby connect/receive, not
+  authentication, other numeric denials, inventory or ban checks. The requested
+  retry policy does not establish the exact meaning of either server code.
+  The three-account live probe used a diagnostic
   one-attempt override only; production-mode rank reads retain the full policy.
 - On rank retry exhaustion, keep `status=OK` and the successful ban result,
   set `rank_status=unavailable`, and leave unknown rank fields blank. The
   coordinator must not requeue that successful row for another ban check.
+
+Rank lobby retry update: `release/rank-20261231-lobby-retry`. Offline regressions
+cover both codes during connect/receive, fresh-session cleanup, 25 exhausted
+attempts with a single ban check, interruptible backoff, and unchanged inventory,
+authentication and other-denial behavior. Previously failed rows are not replayed.
 
 ## Read-only boundary
 
