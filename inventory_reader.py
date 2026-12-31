@@ -3,7 +3,7 @@ from functools import lru_cache
 import threading
 import time
 
-CHECK_MODES = ('ban', 'ban_inventory')
+CHECK_MODES = ('ban', 'ban_inventory', 'ban_rank')
 INVENTORY_FIELDS = ('gts', 'gs', 'gold', 'ruby')
 INVENTORY_STATUSES = ('ok', 'partial', 'unavailable', 'skipped', 'stopped')
 ITEM_IDS = {'gts': 11005180, 'gs': 11001396}
@@ -65,6 +65,8 @@ def runtime_available():
         from inventory_runtime.account_runtime.loader import load
         from inventory_runtime.account_runtime import loader
         from inventory_runtime.account_session import AccountSession
+        from inventory_runtime.rank import decode_rank
+        from inventory_runtime.rank_reader import make_rank_session
         for name in ('proxy_support', 'garena_auth', 'msdk_auth'):
             load(name)
         raw_config = (loader.ROOT / 'protocol_config.json').read_bytes()
@@ -75,7 +77,7 @@ def runtime_available():
         return False
 
 
-def make_session(stop):
+def make_session(stop, *, include_inventory=True):
     from inventory_runtime.account_session import AccountSession
     from inventory_runtime.balances import decode_balances
     from inventory_runtime.core_reconstruction.reward_codec import read_inventory
@@ -101,13 +103,13 @@ def make_session(stop):
             self.received_count += 1
             if self.received_count > 4096:
                 raise ValueError('Inventory receive limit exceeded')
-            if msg == 1003:
+            if include_inventory and msg == 1003:
                 try:
                     balances = decode_balances(body)
                     self.values.update({key: balances[key] for key in ('gold', 'ruby')})
                 except ValueError:
                     pass
-            elif msg == 1109:
+            elif include_inventory and msg == 1109:
                 self.bag_known = False
                 self.values.update(gts=None, gs=None)
                 # Additions (1102) do not establish a complete bag snapshot.
@@ -229,13 +231,23 @@ def read_inventory(account, password, stop_event=None, timeout=None, *, session_
 
 
 def enrich_row(row, credential, stop_event):
-    """Inventory failure must never overwrite a ban conclusion."""
-    if getattr(credential, 'check_mode', 'ban') != 'ban_inventory':
+    """Retry the selected optional read only; preserve the ban conclusion.
+
+    Both inventory and rank use this same successful-normal-account gate.
+    Optional failure/status cannot turn a successful ban row into a retry job.
+    """
+    mode = getattr(credential, 'check_mode', 'ban')
+    if mode not in ('ban_inventory', 'ban_rank'):
         return
-    row.update(check_mode='ban_inventory', inventory_status='skipped')
+    status_key = 'rank_status' if mode == 'ban_rank' else 'inventory_status'
+    row.update(check_mode=mode, **{status_key: 'skipped'})
     if row.get('status') != 'OK' or row.get('player_status') != 'Bình thường':
         return
     try:
-        row.update(read_inventory(credential.account, credential.password, stop_event))
+        if mode == 'ban_rank':
+            from inventory_runtime.rank_reader import read_rank
+            row.update(read_rank(credential.account, credential.password, stop_event))
+        else:
+            row.update(read_inventory(credential.account, credential.password, stop_event))
     except Exception:
-        row['inventory_status'] = 'unavailable'
+        row[status_key] = 'unavailable'

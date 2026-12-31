@@ -197,7 +197,7 @@ class _Client:
     def claim(self) -> dict:
         from inventory_reader import runtime_available
         return self._request(CLAIM_ENDPOINT, {
-            "check_modes": ["ban", "ban_inventory"] if runtime_available() else ["ban"],
+            "check_modes": ["ban", "ban_inventory", "ban_rank"] if runtime_available() else ["ban"],
             "satellite_id": SATELLITE_ID,
             "lease_minutes": LEASE_MINUTES,
             "uplv_chunk_protocol": 1,
@@ -242,7 +242,7 @@ class _Health(BaseHTTPRequestHandler):
             return
         from inventory_reader import runtime_available
         self._send_json(HTTPStatus.OK, {
-            "check_modes": ["ban", "ban_inventory"] if runtime_available() else ["ban"],
+            "check_modes": ["ban", "ban_inventory", "ban_rank"] if runtime_available() else ["ban"],
             "ok": True,
             "role": "satellite",
             "service_type": SERVICE_TYPE,
@@ -320,7 +320,7 @@ def _process_chunk(client: _Client, tcp_module: Any, claim: dict, stop_event: th
     """Xử lý 1 chunk trong thread riêng."""
     chunk_id = int(claim["chunk_id"])
     check_mode = claim.get("check_mode", "ban")
-    if check_mode not in ("ban", "ban_inventory"):
+    if check_mode not in ("ban", "ban_inventory", "ban_rank"):
         client.release(chunk_id)
         return
     accounts = list(claim.get("accounts") or [])

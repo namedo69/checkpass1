@@ -1956,6 +1956,7 @@ BATCH_FIELDNAMES = [
 BATCH_BAN_FIELDNAMES = ["banTime", "unbanTime"]
 BATCH_INVENTORY_FIELDNAMES = ["check_mode", "gts", "gs", "gold", "ruby", "inventory_status"]
 BATCH_FIELDNAMES += BATCH_INVENTORY_FIELDNAMES
+BATCH_FIELDNAMES += ['rank_id', 'rank_name', 'rank_stars', 'rank_star_cap', 'rank_text', 'rank_status']
 
 
 def public_batch_row(row: dict[str, Any]) -> dict[str, str]:
@@ -1969,7 +1970,9 @@ def public_batch_row(row: dict[str, Any]) -> dict[str, str]:
         public[field] = value if value.isascii() and value.isdecimal() and len(value) <= 20 else ""
     if public['inventory_status'] not in INVENTORY_STATUSES:
         public['inventory_status'] = ''
-    if public['check_mode'] not in ('ban', 'ban_inventory'):
+    from inventory_runtime.rank import public_rank
+    public.update(public_rank(row))
+    if public['check_mode'] not in ('ban', 'ban_inventory', 'ban_rank'):
         public['check_mode'] = ''
     public["registerDate"] = public["registerDate"].split(" ", 1)[0]
     player_status = public["player_status"].casefold()
@@ -2219,6 +2222,8 @@ def batch_check_one(
     if not gate.wait(stop_event):
         if getattr(credential, 'check_mode', 'ban') == 'ban_inventory':
             row.update(check_mode='ban_inventory', inventory_status='stopped')
+        if getattr(credential, 'check_mode', 'ban') == 'ban_rank':
+            row.update(check_mode='ban_rank', rank_status='stopped')
         credential.password = ""
         row.pop("error", None)
         return row
